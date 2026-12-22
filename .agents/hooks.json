@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "project": "RepoGuardian",
+  "hooks": [
+    {
+      "id": "guardrails-quick",
+      "event": "post_edit_rust",
+      "description": "Valida guardrails mecânicos anti-regressão e vazamento de segredos após alterações em crates/.",
+      "command": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/verify.ps1 -GuardrailsOnly",
+      "blocking": true
+    },
+    {
+      "id": "full-verify-pre-commit",
+      "event": "pre_commit",
+      "description": "Executa guardrails + cargo clippy (-D warnings) + cargo test --workspace antes de qualquer commit ou release.",
+      "command": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/verify.ps1",
+      "blocking": true
+    }
+  ]
+}

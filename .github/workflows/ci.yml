@@ -20,6 +20,9 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+      - name: Harness Guardrails
+        shell: pwsh
+        run: ./scripts/verify.ps1 -GuardrailsOnly
       - name: Clippy (-D warnings)
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Workspace Tests
