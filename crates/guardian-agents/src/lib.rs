@@ -101,12 +101,14 @@ impl AgentProvider for CliSubscriptionProvider {
         let _guard = self.account_lock.lock().await;
         info!(provider = %self.id, incident = %req.incident_id, "executando CLI BYOS");
 
-        let mut cmd = Command::new(&self.binary);
-        cmd.current_dir(&req.worktree_dir)
-            .args(&self.base_args)
-            .arg(&req.prompt);
+        let resolved = resolve_binary_path(&self.binary).unwrap_or_else(|| PathBuf::from(&self.binary));
+        let (prog, args) = build_cli_invocation(&resolved, &self.base_args, &req.prompt);
 
-        let output = cmd.output().await?;
+        let output = Command::new(&prog)
+            .current_dir(&req.worktree_dir)
+            .args(&args)
+            .output()
+            .await?;
         Ok(AgentTaskOutput {
             provider_id: self.id.clone(),
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -295,13 +297,69 @@ fn user_home_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-fn binary_in_path(bin: &str) -> bool {
+fn resolve_binary_path(bin: &str) -> Option<PathBuf> {
     let probe = if cfg!(windows) { "where" } else { "which" };
-    std::process::Command::new(probe)
-        .arg(bin)
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+    let out = std::process::Command::new(probe).arg(bin).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let paths: Vec<PathBuf> = stdout
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(PathBuf::from)
+        .collect();
+
+    if cfg!(windows) {
+        // Prefere .exe, depois .cmd/.bat (wrappers npm como claude.cmd / codex.cmd)
+        paths
+            .iter()
+            .find(|p| matches!(p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref(), Some("exe")))
+            .or_else(|| {
+                paths.iter().find(|p| {
+                    matches!(
+                        p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref(),
+                        Some("cmd" | "bat")
+                    )
+                })
+            })
+            .or_else(|| paths.first())
+            .cloned()
+    } else {
+        paths.into_iter().next()
+    }
+}
+
+/// No Windows, wrappers `.cmd`/`.bat` (ex.: `claude.cmd` do npm) precisam ser invocados via `cmd /C`.
+pub fn build_cli_invocation(
+    resolved_bin: &Path,
+    base_args: &[String],
+    prompt: &str,
+) -> (String, Vec<String>) {
+    let is_win_batch = matches!(
+        resolved_bin
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("cmd" | "bat")
+    );
+
+    if is_win_batch {
+        let mut args = vec!["/C".to_owned(), resolved_bin.to_string_lossy().into_owned()];
+        args.extend(base_args.iter().cloned());
+        args.push(prompt.to_owned());
+        ("cmd".to_owned(), args)
+    } else {
+        let mut args = base_args.to_vec();
+        args.push(prompt.to_owned());
+        (resolved_bin.to_string_lossy().into_owned(), args)
+    }
+}
+
+fn binary_in_path(bin: &str) -> bool {
+    resolve_binary_path(bin).is_some()
 }
 
 /// Detecta automaticamente CLIs BYOS instalados e pastas de sessão locais (estilo Orca Dev).
@@ -389,5 +447,24 @@ mod tests {
 
         assert_eq!(out.provider_id, "ollama");
         assert_eq!(out.exit_code, 0);
+    }
+
+    #[test]
+    fn wraps_windows_cmd_scripts_with_cmd_slash_c() {
+        let (prog, args) = build_cli_invocation(
+            Path::new(r"C:\npm\claude.cmd"),
+            &["-p".into()],
+            "fix overflow",
+        );
+        assert_eq!(prog, "cmd");
+        assert_eq!(args, vec!["/C", r"C:\npm\claude.cmd", "-p", "fix overflow"]);
+
+        let (prog2, args2) = build_cli_invocation(
+            Path::new(r"C:\bin\claude.exe"),
+            &["-p".into()],
+            "fix overflow",
+        );
+        assert_eq!(prog2, r"C:\bin\claude.exe");
+        assert_eq!(args2, vec!["-p", "fix overflow"]);
     }
 }

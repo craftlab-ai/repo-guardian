@@ -62,24 +62,27 @@ pub struct Storage {
 }
 
 impl Storage {
-    /// Abre (ou cria) o banco SQLite local em modo WAL (local-first, alta concorrência de leitura).
+    /// Abre (ou cria) o banco SQLite local em modo WAL (seguro para caminhos Windows com espaço/#/%).
     pub async fn connect_file(path: impl AsRef<Path>) -> Result<Self> {
-        let path_str = path.as_ref().to_string_lossy();
-        let url = format!("sqlite://{}", path_str);
-        Self::connect_url(&url).await
-    }
-
-    pub async fn connect_in_memory() -> Result<Self> {
-        Self::connect_url("sqlite::memory:").await
-    }
-
-    async fn connect_url(url: &str) -> Result<Self> {
-        let opts = SqliteConnectOptions::from_str(url)?
+        let opts = SqliteConnectOptions::new()
+            .filename(path.as_ref())
             .create_if_missing(true)
             .journal_mode(SqliteJournalMode::Wal)
             .synchronous(SqliteSynchronous::Normal)
             .foreign_keys(true);
+        Self::connect_with_options(opts).await
+    }
 
+    pub async fn connect_in_memory() -> Result<Self> {
+        let opts = SqliteConnectOptions::from_str("sqlite::memory:")?
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .synchronous(SqliteSynchronous::Normal)
+            .foreign_keys(true);
+        Self::connect_with_options(opts).await
+    }
+
+    async fn connect_with_options(opts: SqliteConnectOptions) -> Result<Self> {
         let pool = SqlitePoolOptions::new()
             .max_connections(4)
             .connect_with(opts)
@@ -114,6 +117,18 @@ impl Storage {
         .bind(if repo.require_review_before_merge { 1 } else { 0 })
         .execute(&self.pool)
         .await?;
+        Ok(())
+    }
+
+    pub async fn delete_repository(&self, repo_id: &str) -> Result<()> {
+        sqlx::query("DELETE FROM incidents WHERE repo_id = ?1")
+            .bind(repo_id)
+            .execute(&self.pool)
+            .await?;
+        sqlx::query("DELETE FROM repositories WHERE id = ?1")
+            .bind(repo_id)
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 
@@ -372,5 +387,36 @@ mod tests {
         let pending = store.list_waiting_review().await.unwrap();
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].pr_number, Some(389));
+    }
+
+    #[tokio::test]
+    async fn connects_file_with_spaces_and_deletes_repository() {
+        let dir = std::env::temp_dir().join(format!(
+            "repo guardian #space %test {}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("guardian.db");
+
+        let store = Storage::connect_file(&db).await.unwrap();
+        let repo = Repository {
+            id: "r-del".into(),
+            provider: "github".into(),
+            full_name: "acme/delete-me".into(),
+            default_branch: "main".into(),
+            etag: None,
+            poll_interval_secs: 30,
+            last_status_code: None,
+            last_polled_at: None,
+            require_review_before_merge: true,
+        };
+        store.upsert_repository(&repo).await.unwrap();
+        assert_eq!(store.list_repositories().await.unwrap().len(), 1);
+
+        store.delete_repository("r-del").await.unwrap();
+        assert!(store.list_repositories().await.unwrap().is_empty());
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

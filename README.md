@@ -10,7 +10,7 @@ O RepoGuardian monitora repositórios via polling adaptativo (`ETag` / `304 Not 
 
 Baixe o executável nativo standalone (binário único, ~11 MB, sem dependências de Node/Python/WebView):
 
-👉 **[Última Release (`repoguardian-v0.4.1-windows-x86_64.exe`)](https://github.com/craftlab-ai/repo-guardian/releases/latest)**
+👉 **[Última Release (`repoguardian-v0.4.2-windows-x86_64.exe`)](https://github.com/craftlab-ai/repo-guardian/releases/latest)**
 
 ---
 

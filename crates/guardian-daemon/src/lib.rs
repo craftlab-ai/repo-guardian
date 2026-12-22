@@ -6,7 +6,7 @@ use guardian_core::{
     ReviewDecision, RiskLevel, RiskPolicy, Severity, Transition,
 };
 use guardian_poller::{format_pr_body, GitHubPrClient, MergeMethod, SmartPoller};
-use guardian_sandbox::{SandboxRunner, WorktreeSandbox};
+use guardian_sandbox::{sanitize_branch_name, SandboxRunner, WorktreeSandbox};
 use guardian_storage::{ErrorJournal, ErrorRecord, SecretVault, Storage};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -59,6 +59,9 @@ pub enum DaemonCommand {
     ClearGitHubToken,
     AddRepository {
         full_name: String,
+    },
+    RemoveRepository {
+        repo_id: String,
     },
     PollNow,
     RemediateIncident {
@@ -351,8 +354,22 @@ impl GuardianDaemon {
                             publish(&s, &snap_cmd, &notify_cmd).await;
                         }
                     }
+                    DaemonCommand::RemoveRepository { repo_id } => {
+                        let mut s = state_cmd.lock().await;
+                        if let Err(e) = s.storage.delete_repository(&repo_id).await {
+                            s.push_log("WARN", format!("erro ao remover repo {repo_id}: {e}"));
+                        } else {
+                            s.push_log("INFO", format!("repositório {repo_id} removido do SQLite WAL"));
+                        }
+                        publish(&s, &snap_cmd, &notify_cmd).await;
+                    }
                     DaemonCommand::PollNow => {
-                        run_poll_cycle(state_cmd.clone(), snap_cmd.clone(), notify_cmd.clone()).await;
+                        let st = state_cmd.clone();
+                        let sn = snap_cmd.clone();
+                        let nf = notify_cmd.clone();
+                        tokio::spawn(async move {
+                            run_poll_cycle(st, sn, nf, true).await;
+                        });
                     }
                     DaemonCommand::RemediateIncident {
                         incident_id,
@@ -415,12 +432,12 @@ impl GuardianDaemon {
             }
         });
 
-        // Loop periódico de polling ETag em segundo plano
+        // Loop adaptativo de polling ETag (checa a cada 10s quais repos venceram `poll_interval_secs`)
         let state_bg = state.clone();
         let snap_bg = snapshot_tx.clone();
         let notify_bg = on_update.clone();
         tokio::spawn(async move {
-            let mut ticker = tokio::time::interval(std::time::Duration::from_secs(45));
+            let mut ticker = tokio::time::interval(std::time::Duration::from_secs(10));
             ticker.tick().await;
             loop {
                 ticker.tick().await;
@@ -429,7 +446,7 @@ impl GuardianDaemon {
                     !s.paused && s.mode == OperatingMode::Autonomous
                 };
                 if should_poll {
-                    run_poll_cycle(state_bg.clone(), snap_bg.clone(), notify_bg.clone()).await;
+                    run_poll_cycle(state_bg.clone(), snap_bg.clone(), notify_bg.clone(), false).await;
                 }
             }
         });
@@ -459,14 +476,26 @@ async fn spawn_review_waiter(
     on_update: Option<Arc<dyn Fn() + Send + Sync>>,
     incident_id: String,
 ) {
-    let rx = {
-        let s = state.lock().await;
-        s.broker.register(incident_id.clone()).await
-    };
-
     tokio::spawn(async move {
-        if let Ok(decision) = rx.await {
-            apply_review_decision(state, snap_tx, on_update, &incident_id, decision).await;
+        loop {
+            let rx = {
+                let s = state.lock().await;
+                s.broker.register(incident_id.clone()).await
+            };
+            let Ok(decision) = rx.await else {
+                break;
+            };
+            let done = apply_review_decision(
+                state.clone(),
+                snap_tx.clone(),
+                on_update.clone(),
+                &incident_id,
+                decision,
+            )
+            .await;
+            if done {
+                break;
+            }
         }
     });
 }
@@ -524,10 +553,7 @@ async fn run_autonomous_remediation(
         SandboxRunner::LocalProcess
     };
     let sandbox = WorktreeSandbox::new(&local_repo_path, runner);
-    let safe_branch = format!(
-        "fix/{}",
-        inc.id.to_lowercase().replace(['#', ' ', '/'], "-")
-    );
+    let safe_branch = sanitize_branch_name(&inc.id);
 
     let worktree = match sandbox.create_worktree(&inc.id, &safe_branch).await {
         Ok(wt) => wt,
@@ -635,8 +661,12 @@ async fn run_autonomous_remediation(
 
     let token = SecretVault::get_git_token("github").ok().flatten();
     let mut pr_number = inc.pr_number;
+    let pr_client = {
+        let s = state.lock().await;
+        s.pr_client.clone()
+    };
 
-    if let Some(tok) = token {
+    if let Some(tok) = token.as_deref() {
         let commit_msg = format!("fix({}): {}", inc.id, inc.title);
         if let Err(e) = sandbox.commit_and_push(&worktree, &safe_branch, &commit_msg).await {
             let mut s = state.lock().await;
@@ -651,19 +681,17 @@ async fn run_autonomous_remediation(
             publish(&s, &snap_tx, &on_update).await;
         } else {
             let body = format_pr_body(&inc, &report.validation.summary, risk, &provider_used);
-            let opened = {
-                let s = state.lock().await;
-                s.pr_client
-                    .open_pull_request(
-                        &inc.repo_name,
-                        &tok,
-                        &safe_branch,
-                        &base_branch,
-                        &commit_msg,
-                        &body,
-                    )
-                    .await
-            };
+            // Executa chamada HTTP fora do Mutex para nunca bloquear o daemon
+            let opened = pr_client
+                .open_pull_request(
+                    &inc.repo_name,
+                    tok,
+                    &safe_branch,
+                    &base_branch,
+                    &commit_msg,
+                    &body,
+                )
+                .await;
             match opened {
                 Ok(created) => {
                     pr_number = Some(created.number);
@@ -690,8 +718,41 @@ async fn run_autonomous_remediation(
         }
     }
 
-    // Avança para PR_OPENED → WAITING_REVIEW (se checkpoint exigido) ou MERGED
-    let requires_checkpoint = policy.requires_checkpoint(risk);
+    // Limpa worktree após extração de diff e push para não deixar órfãos no disco
+    let _ = sandbox.remove_worktree(&worktree).await;
+
+    // Avança para WAITING_REVIEW ou executa auto-merge real (nunca marca MERGED sem merge remoto se há PR+token)
+    let mut requires_checkpoint = policy.requires_checkpoint(risk);
+    if !requires_checkpoint {
+        if let (Some(tok), Some(pr_num)) = (token.as_deref(), pr_number) {
+            let merge_res = pr_client
+                .merge_pull_request(
+                    &inc.repo_name,
+                    tok,
+                    pr_num,
+                    &format!("fix({}): {}", inc.id, inc.title),
+                    MergeMethod::Squash,
+                )
+                .await;
+            if let Err(e) = merge_res {
+                requires_checkpoint = true;
+                let mut s = state.lock().await;
+                s.record_error(
+                    "PR_ERROR",
+                    Some(inc.id.clone()),
+                    Some(inc.repo_name.clone()),
+                    format!("Auto-merge remoto do PR #{pr_num} falhou; movido para revisão humana"),
+                    e.to_string(),
+                );
+                s.push_log(
+                    "WARN",
+                    format!("auto-merge do PR #{pr_num} falhou; aguardando revisão humana"),
+                );
+                publish(&s, &snap_tx, &on_update).await;
+            }
+        }
+    }
+
     {
         let mut s = state.lock().await;
         let _ = s
@@ -725,7 +786,21 @@ async fn run_autonomous_remediation(
                 ),
             );
         } else {
-            s.push_log("PASS", format!("auto-merge concluído para {} (risco baixo)", inc.id));
+            let _ = s
+                .storage
+                .append_audit(&AuditEvent {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    incident_id: inc.id.clone(),
+                    actor: "daemon".into(),
+                    event_type: "AUTO_MERGE".into(),
+                    message: format!("Auto-merge concluído (PR #{})", pr_number.unwrap_or(0)),
+                    created_at: Utc::now(),
+                })
+                .await;
+            s.push_log(
+                "PASS",
+                format!("auto-merge concluído para {} (risco baixo)", inc.id),
+            );
         }
         publish(&s, &snap_tx, &on_update).await;
     }
@@ -735,20 +810,21 @@ async fn run_autonomous_remediation(
     }
 }
 
+/// Retorna `true` se o checkpoint foi finalizado (saiu de `WAITING_REVIEW`) ou `false` se segue aguardando.
 async fn apply_review_decision(
     state: Arc<Mutex<SharedState>>,
     snap_tx: watch::Sender<DaemonSnapshot>,
     on_update: Option<Arc<dyn Fn() + Send + Sync>>,
     incident_id: &str,
     decision: ReviewDecision,
-) {
-    let (mut inc, has_token) = {
+) -> bool {
+    let (mut inc, has_token, pr_client) = {
         let s = state.lock().await;
         let incidents = s.storage.list_incidents().await.unwrap_or_default();
         let Some(inc) = incidents.into_iter().find(|i| i.id == incident_id) else {
-            return;
+            return true;
         };
-        (inc, s.has_github_token)
+        (inc, s.has_github_token, s.pr_client.clone())
     };
 
     let token = if has_token {
@@ -759,20 +835,31 @@ async fn apply_review_decision(
 
     match decision {
         ReviewDecision::ApproveAndMerge => {
-            // Se houver token no cofre + PR remoto real, tenta executar o merge no GitHub
+            if inc.state != IncidentState::WaitingReview {
+                let mut s = state.lock().await;
+                s.push_log(
+                    "INFO",
+                    format!(
+                        "{} está em {} (não aguarda aprovação pré-merge)",
+                        inc.id,
+                        inc.state.as_str()
+                    ),
+                );
+                publish(&s, &snap_tx, &on_update).await;
+                return true;
+            }
+
+            // Executa merge remoto FORA do Mutex para nunca congelar o daemon
             if let (Some(tok), Some(pr_num)) = (token.as_deref(), inc.pr_number) {
-                let merge_res = {
-                    let s = state.lock().await;
-                    s.pr_client
-                        .merge_pull_request(
-                            &inc.repo_name,
-                            tok,
-                            pr_num,
-                            &format!("fix({}): {}", inc.id, inc.title),
-                            MergeMethod::Squash,
-                        )
-                        .await
-                };
+                let merge_res = pr_client
+                    .merge_pull_request(
+                        &inc.repo_name,
+                        tok,
+                        pr_num,
+                        &format!("fix({}): {}", inc.id, inc.title),
+                        MergeMethod::Squash,
+                    )
+                    .await;
                 if let Err(e) = merge_res {
                     let mut s = state.lock().await;
                     s.record_error(
@@ -787,7 +874,7 @@ async fn apply_review_decision(
                         format!("merge remoto do PR #{pr_num} falhou (mantido em revisão): {e}"),
                     );
                     publish(&s, &snap_tx, &on_update).await;
-                    return;
+                    return false;
                 }
             }
 
@@ -826,11 +913,23 @@ async fn apply_review_decision(
                 );
             }
             publish(&s, &snap_tx, &on_update).await;
+            true
         }
         ReviewDecision::RejectPatch => {
+            if inc.state != IncidentState::WaitingReview {
+                return true;
+            }
             if let (Some(tok), Some(pr_num)) = (token.as_deref(), inc.pr_number) {
-                let s = state.lock().await;
-                let _ = s.pr_client.close_pull_request(&inc.repo_name, tok, pr_num).await;
+                if let Err(e) = pr_client.close_pull_request(&inc.repo_name, tok, pr_num).await {
+                    let mut s = state.lock().await;
+                    s.record_error(
+                        "PR_ERROR",
+                        Some(inc.id.clone()),
+                        Some(inc.repo_name.clone()),
+                        format!("Falha ao fechar PR #{pr_num} no GitHub"),
+                        e.to_string(),
+                    );
+                }
             }
             let mut s = state.lock().await;
             if Transition::apply(&mut inc, IncidentState::Rejected).is_ok() {
@@ -852,6 +951,7 @@ async fn apply_review_decision(
                 s.push_log("WARN", format!("patch {} rejeitado; PR fechado/descartado", inc.id));
             }
             publish(&s, &snap_tx, &on_update).await;
+            true
         }
         ReviewDecision::TakeOverManual => {
             let mut s = state.lock().await;
@@ -862,6 +962,7 @@ async fn apply_review_decision(
                 format!("incidente {} assumido no Modo Manual; console liberado", inc.id),
             );
             publish(&s, &snap_tx, &on_update).await;
+            inc.state != IncidentState::WaitingReview
         }
     }
 }
@@ -870,19 +971,32 @@ async fn run_poll_cycle(
     state: Arc<Mutex<SharedState>>,
     snap_tx: watch::Sender<DaemonSnapshot>,
     on_update: Option<Arc<dyn Fn() + Send + Sync>>,
+    force_all: bool,
 ) {
-    let repos = {
+    let (repos, poller) = {
         let s = state.lock().await;
-        s.storage.list_repositories().await.unwrap_or_default()
+        (
+            s.storage.list_repositories().await.unwrap_or_default(),
+            s.poller.clone(),
+        )
     };
 
     let token = SecretVault::get_git_token("github").ok().flatten();
+    let now = Utc::now();
 
     for mut repo in repos {
-        let outcome = {
-            let s = state.lock().await;
-            s.poller.poll_github_ci(&repo, token.as_deref()).await
-        };
+        // Respeita `poll_interval_secs` adaptativo (backoff exponencial) quando não for PollNow manual
+        if !force_all {
+            if let Some(last) = repo.last_polled_at {
+                let elapsed = (now - last).num_seconds().max(0) as u64;
+                if elapsed < repo.poll_interval_secs {
+                    continue;
+                }
+            }
+        }
+
+        // Chamada HTTP fora do Mutex para nunca bloquear a fila de comandos
+        let outcome = poller.poll_github_ci(&repo, token.as_deref()).await;
 
         let mut s = state.lock().await;
         s.etag_total_polls += 1;
@@ -898,6 +1012,20 @@ async fn run_poll_cycle(
                 repo.last_polled_at = Some(Utc::now());
                 let _ = s.storage.upsert_repository(&repo).await;
 
+                // Registra respostas HTTP 4xx/5xx (401/403/404/429) no ErrorJournal
+                if out.status_code >= 400 {
+                    s.record_error(
+                        "POLL_ERROR",
+                        None,
+                        Some(repo.full_name.clone()),
+                        format!("GitHub API retornou HTTP {} no polling", out.status_code),
+                        format!(
+                            "próximo backoff: {}s | rate_limit_remaining: {:?}",
+                            repo.poll_interval_secs, out.rate_limit_remaining
+                        ),
+                    );
+                }
+
                 let mut added = 0usize;
                 for inc in out.detected_incidents {
                     if s.storage.insert_incident_if_new(&inc).await.unwrap_or(false) {
@@ -905,7 +1033,7 @@ async fn run_poll_cycle(
                     }
                 }
                 s.push_log(
-                    "INFO",
+                    if out.status_code >= 400 { "WARN" } else { "INFO" },
                     format!(
                         "poll {} → HTTP {} ({} novo(s), próx. {}s)",
                         repo.full_name, out.status_code, added, repo.poll_interval_secs

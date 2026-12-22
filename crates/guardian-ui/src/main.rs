@@ -181,17 +181,19 @@ impl GuardianApp {
                 self.show_vault_modal = !self.show_vault_modal;
             }
             if let Some(inc) = snap.incidents.get(self.selected_idx) {
-                if i.key_pressed(Key::A) && snap.mode == OperatingMode::Autonomous {
-                    self.daemon.send(DaemonCommand::DecideReview {
-                        incident_id: inc.id.clone(),
-                        decision: ReviewDecision::ApproveAndMerge,
-                    });
-                }
-                if i.key_pressed(Key::X) && snap.mode == OperatingMode::Autonomous {
-                    self.daemon.send(DaemonCommand::DecideReview {
-                        incident_id: inc.id.clone(),
-                        decision: ReviewDecision::RejectPatch,
-                    });
+                if inc.state == IncidentState::WaitingReview && snap.mode == OperatingMode::Autonomous {
+                    if i.key_pressed(Key::A) {
+                        self.daemon.send(DaemonCommand::DecideReview {
+                            incident_id: inc.id.clone(),
+                            decision: ReviewDecision::ApproveAndMerge,
+                        });
+                    }
+                    if i.key_pressed(Key::X) {
+                        self.daemon.send(DaemonCommand::DecideReview {
+                            incident_id: inc.id.clone(),
+                            decision: ReviewDecision::RejectPatch,
+                        });
+                    }
                 }
             }
             if i.key_pressed(Key::J) && self.selected_idx + 1 < snap.incidents.len() {
@@ -339,7 +341,7 @@ impl GuardianApp {
                             .color(Palette::WHITE),
                     );
                     ui.add_space(8.0);
-                    ui.label(RichText::new("0.4.1-rs").size(11.0).color(Palette::GRAY_2));
+                    ui.label(RichText::new("0.4.2-rs").size(11.0).color(Palette::GRAY_2));
                 },
             );
 
@@ -632,6 +634,12 @@ impl GuardianApp {
                                         .color(Palette::GRAY_1),
                                 );
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if action_button(ui, "×", false).clicked() {
+                                        self.daemon.send(DaemonCommand::RemoveRepository {
+                                            repo_id: repo.id.clone(),
+                                        });
+                                    }
+                                    ui.add_space(4.0);
                                     let code = repo
                                         .last_status_code
                                         .map(|c| c.to_string())
@@ -693,17 +701,25 @@ impl GuardianApp {
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        if action_button(ui, "[A] APROVAR E MERGE", true).clicked() {
-                            self.daemon.send(DaemonCommand::DecideReview {
-                                incident_id: inc.id.clone(),
-                                decision: ReviewDecision::ApproveAndMerge,
-                            });
-                        }
-                        if action_button(ui, "[X] REJEITAR", false).clicked() {
-                            self.daemon.send(DaemonCommand::DecideReview {
-                                incident_id: inc.id.clone(),
-                                decision: ReviewDecision::RejectPatch,
-                            });
+                        if is_waiting {
+                            if action_button(ui, "[A] APROVAR E MERGE", true).clicked() {
+                                self.daemon.send(DaemonCommand::DecideReview {
+                                    incident_id: inc.id.clone(),
+                                    decision: ReviewDecision::ApproveAndMerge,
+                                });
+                            }
+                            if action_button(ui, "[X] REJEITAR", false).clicked() {
+                                self.daemon.send(DaemonCommand::DecideReview {
+                                    incident_id: inc.id.clone(),
+                                    decision: ReviewDecision::RejectPatch,
+                                });
+                            }
+                        } else {
+                            ui.label(
+                                RichText::new(format!("ESTADO: {}", inc.state.as_str()))
+                                    .size(10.5)
+                                    .color(Palette::GRAY_2),
+                            );
                         }
                         if action_button(ui, "[M] MANUAL", false).clicked() {
                             self.daemon.send(DaemonCommand::DecideReview {

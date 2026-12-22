@@ -57,12 +57,23 @@ impl WorktreeSandbox {
 
     pub async fn create_worktree(&self, incident_id: &str, branch: &str) -> Result<PathBuf> {
         tokio::fs::create_dir_all(&self.worktrees_base).await?;
-        let safe_id = incident_id.replace(['#', '/', '\\', ' '], "_");
+        let safe_id = sanitize_identifier(incident_id);
         let target = self.worktrees_base.join(safe_id);
+
+        // Limpa qualquer worktree órfão anterior para permitir nova tentativa limpa
+        if target.exists() {
+            let _ = self.remove_worktree(&target).await;
+            let _ = tokio::fs::remove_dir_all(&target).await;
+        }
+        let _ = Command::new("git")
+            .current_dir(&self.repo_root)
+            .args(["worktree", "prune"])
+            .output()
+            .await;
 
         let out = Command::new("git")
             .current_dir(&self.repo_root)
-            .args(["worktree", "add", "-b", branch])
+            .args(["worktree", "add", "-B", branch])
             .arg(&target)
             .output()
             .await
@@ -160,8 +171,16 @@ impl WorktreeSandbox {
         }
     }
 
-    /// Coleta `git diff` e `git diff --numstat` reais do worktree para compor evidência e avaliação de risco.
+    /// Coleta `git diff` e `git diff --numstat` reais do worktree — incluindo arquivos novos
+    /// não rastreados (`git add -N .`) para impedir bypass na avaliação de risco (`RiskPolicy`).
     pub async fn inspect_diff(&self, worktree: &Path) -> Result<(String, Vec<String>, usize, usize)> {
+        // Intent-to-add marca arquivos novos para aparecerem no diff sem fazer commit nem perder status
+        let _ = Command::new("git")
+            .current_dir(worktree)
+            .args(["add", "-N", "."])
+            .output()
+            .await;
+
         let diff_out = Command::new("git")
             .current_dir(worktree)
             .args(["diff"])
@@ -174,7 +193,21 @@ impl WorktreeSandbox {
             .args(["diff", "--numstat"])
             .output()
             .await?;
-        let (files, added, removed) = parse_git_numstat(&String::from_utf8_lossy(&stat_out.stdout));
+        let (mut files, added, removed) =
+            parse_git_numstat(&String::from_utf8_lossy(&stat_out.stdout));
+
+        // Garante que qualquer arquivo em `git status --porcelain` também esteja listado
+        let status_out = Command::new("git")
+            .current_dir(worktree)
+            .args(["status", "--porcelain"])
+            .output()
+            .await?;
+        for path in parse_git_porcelain_paths(&String::from_utf8_lossy(&status_out.stdout)) {
+            if !files.contains(&path) {
+                files.push(path);
+            }
+        }
+
         Ok((diff_text, files, added, removed))
     }
 
@@ -325,6 +358,45 @@ impl WorktreeSandbox {
     }
 }
 
+/// Normaliza um ID de incidente para nome limpo de branch/diretório (ex.: `#1042` → `fix/1042`).
+pub fn sanitize_branch_name(incident_id: &str) -> String {
+    let cleaned = sanitize_identifier(incident_id);
+    format!("fix/{cleaned}")
+}
+
+fn sanitize_identifier(raw: &str) -> String {
+    let mut out = String::new();
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+        } else if !out.ends_with('-') && !out.is_empty() {
+            out.push('-');
+        }
+    }
+    let trimmed = out.trim_matches('-');
+    if trimmed.is_empty() {
+        "incident".into()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+pub fn parse_git_porcelain_paths(output: &str) -> Vec<String> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let path = line.get(3..)?.trim();
+            if path.is_empty() {
+                None
+            } else if let Some((_, new_path)) = path.split_once(" -> ") {
+                Some(new_path.trim().to_owned())
+            } else {
+                Some(path.to_owned())
+            }
+        })
+        .collect()
+}
+
 /// Faz parse da saída de `git diff --numstat` (`added\tremoved\tpath`).
 pub fn parse_git_numstat(output: &str) -> (Vec<String>, usize, usize) {
     let mut files = Vec::new();
@@ -356,5 +428,18 @@ mod tests {
         assert_eq!(files[0], "src/http/retry.rs");
         assert_eq!(add, 9);
         assert_eq!(del, 2);
+    }
+
+    #[test]
+    fn sanitizes_branch_names_without_leading_dashes() {
+        assert_eq!(sanitize_branch_name("#1042"), "fix/1042");
+        assert_eq!(sanitize_branch_name("INC-1042 / auth"), "fix/inc-1042-auth");
+    }
+
+    #[test]
+    fn detects_untracked_and_renamed_paths_in_porcelain() {
+        let raw = "?? migrations/003_new.sql\n M src/main.rs\nR  old.rs -> auth/new.rs\n";
+        let paths = parse_git_porcelain_paths(raw);
+        assert_eq!(paths, vec!["migrations/003_new.sql", "src/main.rs", "auth/new.rs"]);
     }
 }

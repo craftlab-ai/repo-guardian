@@ -37,6 +37,7 @@ impl MergeMethod {
 
 /// Cliente REST 100% Rust (reqwest + rustls) para o ciclo completo de Pull Requests no GitHub:
 /// abertura estruturada, verificação de CI/mergeability, merge após checkpoint e fechamento em rejeição.
+#[derive(Clone)]
 pub struct GitHubPrClient {
     client: Client,
     api_base: String,
@@ -125,6 +126,16 @@ impl GitHubPrClient {
         #[derive(Deserialize)]
         struct CombinedStatus {
             state: String,
+            total_count: Option<u32>,
+        }
+        #[derive(Deserialize)]
+        struct CheckRunsResp {
+            check_runs: Vec<CheckRun>,
+        }
+        #[derive(Deserialize)]
+        struct CheckRun {
+            status: String,
+            conclusion: Option<String>,
         }
 
         let url = format!("{}/repos/{repo_full_name}/pulls/{pr_number}", self.api_base);
@@ -141,11 +152,38 @@ impl GitHubPrClient {
         }
         let pr: PrResp = resp.json().await?;
 
+        // 1. Consulta GitHub Actions Checks API (/check-runs)
+        let checks_url = format!(
+            "{}/repos/{repo_full_name}/commits/{}/check-runs",
+            self.api_base, pr.head.sha
+        );
+        let check_runs: Vec<(String, Option<String>)> = match self
+            .client
+            .get(&checks_url)
+            .bearer_auth(token)
+            .header(header::ACCEPT, "application/vnd.github+json")
+            .send()
+            .await
+        {
+            Ok(r) if r.status().is_success() => r
+                .json::<CheckRunsResp>()
+                .await
+                .map(|c| {
+                    c.check_runs
+                        .into_iter()
+                        .map(|cr| (cr.status, cr.conclusion))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+
+        // 2. Consulta também a Commit Status API legada (/status)
         let status_url = format!(
             "{}/repos/{repo_full_name}/commits/{}/status",
             self.api_base, pr.head.sha
         );
-        let checks_green = match self
+        let legacy_status: Option<(String, u32)> = match self
             .client
             .get(&status_url)
             .bearer_auth(token)
@@ -156,10 +194,12 @@ impl GitHubPrClient {
             Ok(r) if r.status().is_success() => r
                 .json::<CombinedStatus>()
                 .await
-                .map(|c| c.state == "success")
-                .unwrap_or(false),
-            _ => false,
+                .ok()
+                .map(|c| (c.state, c.total_count.unwrap_or(0))),
+            _ => None,
         };
+
+        let checks_green = evaluate_checks_green(&check_runs, legacy_status.as_ref());
 
         Ok(PrHealth {
             state: pr.state,
@@ -233,6 +273,32 @@ impl GitHubPrClient {
         }
         Ok(())
     }
+}
+
+/// Avalia se os checks (GitHub Actions Check Runs + Commit Status legado) estão todos verdes.
+pub fn evaluate_checks_green(
+    check_runs: &[(String, Option<String>)],
+    legacy_status: Option<&(String, u32)>,
+) -> bool {
+    let legacy_bad = matches!(
+        legacy_status,
+        Some((st, count)) if *count > 0 && st != "success"
+    );
+    if legacy_bad {
+        return false;
+    }
+
+    if !check_runs.is_empty() {
+        return check_runs.iter().all(|(status, conclusion)| {
+            status == "completed"
+                && matches!(
+                    conclusion.as_deref(),
+                    Some("success" | "neutral" | "skipped")
+                )
+        });
+    }
+
+    matches!(legacy_status, Some((st, count)) if *count > 0 && st == "success")
 }
 
 /// Gera a descrição auditável padrão de um PR aberto pelo RepoGuardian.
@@ -320,5 +386,21 @@ mod tests {
         assert!(body.contains("src/http/retry.rs"));
         assert!(body.contains("142"));
         assert!(body.contains("LOW"));
+    }
+
+    #[test]
+    fn evaluates_github_actions_check_runs_even_when_legacy_status_is_empty() {
+        let runs = vec![
+            ("completed".into(), Some("success".into())),
+            ("completed".into(), Some("skipped".into())),
+        ];
+        // Legacy /status retorna pending com total_count = 0 quando só há GitHub Actions
+        assert!(evaluate_checks_green(&runs, Some(&("pending".into(), 0))));
+
+        let failing = vec![
+            ("completed".into(), Some("success".into())),
+            ("completed".into(), Some("failure".into())),
+        ];
+        assert!(!evaluate_checks_green(&failing, Some(&("pending".into(), 0))));
     }
 }

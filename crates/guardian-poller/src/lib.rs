@@ -20,6 +20,7 @@ pub struct PollOutcome {
 }
 
 /// Poller inteligente com suporte a `ETag` / `If-None-Match` (`304 Not Modified`) e backoff exponencial.
+#[derive(Clone)]
 pub struct SmartPoller {
     client: Client,
     min_interval_secs: u64,
