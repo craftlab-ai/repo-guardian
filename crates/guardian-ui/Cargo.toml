@@ -8,6 +8,7 @@ eframe.workspace = true
 egui.workspace = true
 guardian-core = { path = "../guardian-core" }
 guardian-daemon = { path = "../guardian-daemon" }
+guardian-storage = { path = "../guardian-storage" }
 notify-rust.workspace = true
 tokio.workspace = true
 tracing.workspace = true

@@ -10,7 +10,7 @@ O RepoGuardian monitora repositórios via polling adaptativo (`ETag` / `304 Not 
 
 Baixe o executável nativo standalone (binário único, ~11 MB, sem dependências de Node/Python/WebView):
 
-👉 **[Última Release (`repoguardian-v0.4.0-windows-x86_64.exe`)](https://github.com/craftlab-ai/repo-guardian/releases/latest)**
+👉 **[Última Release (`repoguardian-v0.4.1-windows-x86_64.exe`)](https://github.com/craftlab-ai/repo-guardian/releases/latest)**
 
 ---
 
@@ -21,6 +21,7 @@ Baixe o executável nativo standalone (binário único, ~11 MB, sem dependência
 - **Autônomo ↔ Manual na mesma janela:** alternância instantânea no topo entre o ciclo autônomo em 8 etapas e o console shell manual real.
 - **Checkpoint Pré-Merge Persistente:** suspende o fluxo antes do merge em um `tokio::sync::oneshot` espelhado no SQLite WAL — mesmo fechando o app, o checkpoint sobrevive ao reinício.
 - **Cofre Nativo do SO:** o token GitHub fica salvo exclusivamente no Gerenciador de Credenciais do SO (`keyring`), nunca em texto puro no banco.
+- **Registro Automático de Bugs e Erros:** todo erro de polling, BYOS, sandbox, PR/merge, console manual ou crash (`panic::set_hook`) é anexado automaticamente em `BUGS_AND_ERRORS.md` + `errors.jsonl` (com espelho em `docs/BUGS_AND_ERRORS.md` no repo local).
 
 ---
 
@@ -39,6 +40,7 @@ repo-guardian/
 │   └── guardian-ui/              # App desktop egui (Terminal Preto · 3 Cores) + tray/toast
 ├── docs/
 │   ├── ARCHITECTURE.md           # Plano arquitetural completo
+│   ├── BUGS_AND_ERRORS.md        # Histórico versionado de bugs/erros
 │   └── ui-concepts/              # Protótipos HTML de exploração visual
 ├── Cargo.toml
 └── LICENSE
@@ -71,6 +73,7 @@ cargo build --release -p guardian-ui
 | `A` / `X` | **Aprovar e Merge** / **Rejeitar Patch** no checkpoint pré-merge |
 | `R` | Abrir modal **Remediar Local** (worktree + validação local ou Docker) |
 | `L` | Alternar painel inferior entre **Logs/Console** e **Auditoria SQLite** |
+| `B` | Abrir **`BUGS_AND_ERRORS.md`** (registro automático de erros e crashes) |
 | `P` | Disparar polling ETag imediato |
 | `Ctrl+K` | Abrir **Cofre Git** (`keyring` nativo do SO) |
 | `Space` | Pausar / retomar daemon (*kill switch*) |

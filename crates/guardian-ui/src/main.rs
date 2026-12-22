@@ -8,6 +8,7 @@ use eframe::egui::{
 };
 use guardian_core::{IncidentState, OperatingMode, ReviewDecision};
 use guardian_daemon::{DaemonCommand, DaemonHandle, DaemonSnapshot, GuardianDaemon};
+use guardian_storage::ErrorJournal;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -15,6 +16,7 @@ use theme::Palette;
 
 fn main() -> eframe::Result<()> {
     tracing_subscriber::fmt::init();
+    ErrorJournal::install_panic_hook(default_error_journal_path());
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -172,6 +174,9 @@ impl GuardianApp {
                     BottomTab::Audit => BottomTab::Logs,
                 };
             }
+            if i.key_pressed(Key::B) {
+                open_file_in_os(&snap.error_journal_path);
+            }
             if i.key_pressed(Key::K) && i.modifiers.ctrl {
                 self.show_vault_modal = !self.show_vault_modal;
             }
@@ -256,6 +261,7 @@ impl eframe::App for GuardianApp {
                     key_hint(ui, "[M]", "manual");
                     key_hint(ui, "[R]", "remediar");
                     key_hint(ui, "[L]", "auditoria");
+                    key_hint(ui, "[B]", &format!("bugs.md ({})", snap.recorded_errors_count));
                     key_hint(ui, "[P]", "poll");
                     key_hint(ui, "[CTRL+K]", "cofre");
                     key_hint(ui, "[SPACE]", if snap.paused { "retomar" } else { "pausar" });
@@ -333,7 +339,7 @@ impl GuardianApp {
                             .color(Palette::WHITE),
                     );
                     ui.add_space(8.0);
-                    ui.label(RichText::new("0.4.0-rs").size(11.0).color(Palette::GRAY_2));
+                    ui.label(RichText::new("0.4.1-rs").size(11.0).color(Palette::GRAY_2));
                 },
             );
 
@@ -976,6 +982,23 @@ impl GuardianApp {
                         }
                     });
                 });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("ERROS AUTO: {}", snap.recorded_errors_count))
+                            .size(10.5)
+                            .color(if snap.recorded_errors_count > 0 {
+                                Palette::ACCENT
+                            } else {
+                                Palette::GRAY_2
+                            }),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if action_button(ui, "BUGS.MD", false).clicked() {
+                            open_file_in_os(&snap.error_journal_path);
+                        }
+                    });
+                });
             });
 
         section_header(ui, "ASSINATURAS BYOS", "sem api key");
@@ -1156,6 +1179,30 @@ fn default_db_path() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
     base.join("RepoGuardian").join("guardian.db")
+}
+
+fn default_error_journal_path() -> PathBuf {
+    default_db_path()
+        .parent()
+        .map(|p| p.join("BUGS_AND_ERRORS.md"))
+        .unwrap_or_else(|| PathBuf::from("BUGS_AND_ERRORS.md"))
+}
+
+fn open_file_in_os(path: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("cmd")
+            .args(["/C", "start", "", path])
+            .spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(path).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+    }
 }
 
 fn section_header(ui: &mut egui::Ui, title: &str, right: &str) {

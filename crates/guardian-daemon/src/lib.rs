@@ -7,7 +7,7 @@ use guardian_core::{
 };
 use guardian_poller::{format_pr_body, GitHubPrClient, MergeMethod, SmartPoller};
 use guardian_sandbox::{SandboxRunner, WorktreeSandbox};
-use guardian_storage::{SecretVault, Storage};
+use guardian_storage::{ErrorJournal, ErrorRecord, SecretVault, Storage};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::process::Command;
@@ -28,6 +28,8 @@ pub struct DaemonSnapshot {
     pub has_github_token: bool,
     pub require_review_before_merge: bool,
     pub db_path: String,
+    pub error_journal_path: String,
+    pub recorded_errors_count: u64,
     pub repositories: Vec<Repository>,
     pub incidents: Vec<Incident>,
     pub byos_accounts: Vec<ByosAccount>,
@@ -97,6 +99,7 @@ impl DaemonHandle {
 
 struct SharedState {
     storage: Storage,
+    error_journal: ErrorJournal,
     broker: CheckpointBroker,
     poller: SmartPoller,
     pr_client: GitHubPrClient,
@@ -129,6 +132,20 @@ impl SharedState {
         self.last_status_line = msg;
     }
 
+    fn record_error(
+        &mut self,
+        category: &str,
+        incident_id: Option<String>,
+        repo_name: Option<String>,
+        summary: impl Into<String>,
+        details: impl Into<String>,
+    ) {
+        let rec = ErrorRecord::new(category, incident_id, repo_name, summary, details);
+        if let Err(e) = self.error_journal.record(&rec) {
+            warn!(error = %e, "falha ao gravar no ErrorJournal");
+        }
+    }
+
     async fn build_snapshot(&self) -> DaemonSnapshot {
         let repositories = self.storage.list_repositories().await.unwrap_or_default();
         let incidents = self.storage.list_incidents().await.unwrap_or_default();
@@ -139,6 +156,8 @@ impl SharedState {
             has_github_token: self.has_github_token,
             require_review_before_merge: self.policy.require_human_review_before_merge,
             db_path: self.db_path.clone(),
+            error_journal_path: self.error_journal.md_path().to_string_lossy().into_owned(),
+            recorded_errors_count: self.error_journal.count(),
             repositories,
             incidents,
             byos_accounts: self.byos_accounts.clone(),
@@ -159,17 +178,26 @@ impl GuardianDaemon {
         db_path: Option<PathBuf>,
         on_update: Option<Arc<dyn Fn() + Send + Sync>>,
     ) -> Result<DaemonHandle> {
-        let (storage, db_label) = match db_path {
+        let (storage, db_label, journal_dir) = match db_path {
             Some(path) => {
-                if let Some(parent) = path.parent() {
-                    tokio::fs::create_dir_all(parent).await?;
-                }
+                let parent = path
+                    .parent()
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from("."));
+                tokio::fs::create_dir_all(&parent).await?;
                 let s = Storage::connect_file(&path).await?;
-                (s, path.to_string_lossy().into_owned())
+                (s, path.to_string_lossy().into_owned(), parent)
             }
-            None => (Storage::connect_in_memory().await?, "sqlite::memory:".into()),
+            None => {
+                let tmp = std::env::temp_dir().join(format!(
+                    "repoguardian-mem-{}",
+                    uuid::Uuid::new_v4()
+                ));
+                (Storage::connect_in_memory().await?, "sqlite::memory:".into(), tmp)
+            }
         };
 
+        let error_journal = ErrorJournal::new(&journal_dir)?;
         let poller = SmartPoller::new(15, 180)?;
         let pr_client = GitHubPrClient::new()?;
         let orchestrator = Arc::new(ProviderOrchestrator::with_default_local_providers());
@@ -182,6 +210,7 @@ impl GuardianDaemon {
 
         let mut shared = SharedState {
             storage,
+            error_journal,
             broker,
             poller,
             pr_client,
@@ -279,6 +308,13 @@ impl GuardianDaemon {
                                     s.push_log("PASS", "token GitHub salvo no cofre nativo do SO (keyring)");
                                 }
                                 Err(e) => {
+                                    s.record_error(
+                                        "VAULT_ERROR",
+                                        None,
+                                        None,
+                                        "Falha ao salvar token GitHub no cofre nativo",
+                                        e.to_string(),
+                                    );
                                     s.push_log("WARN", format!("erro ao salvar token no cofre: {e}"));
                                 }
                             }
@@ -502,6 +538,15 @@ async fn run_autonomous_remediation(
                 .storage
                 .update_incident_state(&inc.id, inc.state, inc.attempts, inc.pr_number)
                 .await;
+            let rec = ErrorRecord::new(
+                "SANDBOX_FAILURE",
+                Some(inc.id.clone()),
+                Some(inc.repo_name.clone()),
+                "Falha ao criar git worktree isolado",
+                e.to_string(),
+            );
+            let _ = s.error_journal.record(&rec);
+            let _ = s.error_journal.mirror_to_repo(&local_repo_path, &rec);
             s.push_log("WARN", format!("falha ao criar worktree para {}: {e}", inc.id));
             publish(&s, &snap_tx, &on_update).await;
             return;
@@ -535,6 +580,15 @@ async fn run_autonomous_remediation(
                 .storage
                 .update_incident_state(&inc.id, inc.state, inc.attempts, inc.pr_number)
                 .await;
+            let rec = ErrorRecord::new(
+                "BYOS_ERROR",
+                Some(inc.id.clone()),
+                Some(inc.repo_name.clone()),
+                "Remediação autônoma escalada por erro do provedor BYOS/sandbox",
+                e.to_string(),
+            );
+            let _ = s.error_journal.record(&rec);
+            let _ = s.error_journal.mirror_to_repo(&local_repo_path, &rec);
             s.push_log("WARN", format!("remediação {} escalada: {e}", inc.id));
             publish(&s, &snap_tx, &on_update).await;
             return;
@@ -549,6 +603,19 @@ async fn run_autonomous_remediation(
             .storage
             .update_incident_state(&inc.id, inc.state, report.attempts_used, inc.pr_number)
             .await;
+        let tail = report.validation.log_lines.join("\n");
+        let rec = ErrorRecord::new(
+            "SANDBOX_FAILURE",
+            Some(inc.id.clone()),
+            Some(inc.repo_name.clone()),
+            format!(
+                "Validação falhou após {} tentativa(s) (exit {})",
+                report.attempts_used, report.validation.exit_code
+            ),
+            tail,
+        );
+        let _ = s.error_journal.record(&rec);
+        let _ = s.error_journal.mirror_to_repo(&local_repo_path, &rec);
         s.push_log(
             "WARN",
             format!(
@@ -573,6 +640,13 @@ async fn run_autonomous_remediation(
         let commit_msg = format!("fix({}): {}", inc.id, inc.title);
         if let Err(e) = sandbox.commit_and_push(&worktree, &safe_branch, &commit_msg).await {
             let mut s = state.lock().await;
+            s.record_error(
+                "PR_ERROR",
+                Some(inc.id.clone()),
+                Some(inc.repo_name.clone()),
+                "Falha no git push da branch de correção",
+                e.to_string(),
+            );
             s.push_log("WARN", format!("push falhou ({}): {e}", inc.id));
             publish(&s, &snap_tx, &on_update).await;
         } else {
@@ -602,6 +676,13 @@ async fn run_autonomous_remediation(
                 }
                 Err(e) => {
                     let mut s = state.lock().await;
+                    s.record_error(
+                        "PR_ERROR",
+                        Some(inc.id.clone()),
+                        Some(inc.repo_name.clone()),
+                        "Erro ao abrir Pull Request no GitHub",
+                        e.to_string(),
+                    );
                     s.push_log("WARN", format!("erro ao abrir PR no GitHub: {e}"));
                     publish(&s, &snap_tx, &on_update).await;
                 }
@@ -694,6 +775,13 @@ async fn apply_review_decision(
                 };
                 if let Err(e) = merge_res {
                     let mut s = state.lock().await;
+                    s.record_error(
+                        "PR_ERROR",
+                        Some(inc.id.clone()),
+                        Some(inc.repo_name.clone()),
+                        format!("Merge remoto do PR #{pr_num} falhou"),
+                        e.to_string(),
+                    );
                     s.push_log(
                         "WARN",
                         format!("merge remoto do PR #{pr_num} falhou (mantido em revisão): {e}"),
@@ -826,6 +914,13 @@ async fn run_poll_cycle(
             }
             Err(e) => {
                 warn!(repo = %repo.full_name, error = %e, "falha no polling");
+                s.record_error(
+                    "POLL_ERROR",
+                    None,
+                    Some(repo.full_name.clone()),
+                    "Falha no polling ETag do GitHub CI",
+                    e.to_string(),
+                );
                 s.push_log("WARN", format!("poll {} falhou: {e}", repo.full_name));
             }
         }
@@ -877,12 +972,28 @@ async fn execute_manual_shell(
             for line in combined.lines().filter(|l| !l.trim().is_empty()).take(12) {
                 s.push_log(if out.status.success() { "PASS" } else { "WARN" }, line);
             }
+            if !out.status.success() {
+                s.record_error(
+                    "SHELL_ERROR",
+                    None,
+                    None,
+                    format!("Comando manual falhou (exit {code}): {trimmed}"),
+                    combined,
+                );
+            }
             s.push_log(
                 if out.status.success() { "PASS" } else { "WARN" },
                 format!("comando finalizado (exit {code})"),
             );
         }
         Err(e) => {
+            s.record_error(
+                "SHELL_ERROR",
+                None,
+                None,
+                format!("Erro ao invocar shell para: {trimmed}"),
+                e.to_string(),
+            );
             s.push_log("WARN", format!("erro ao executar comando manual: {e}"));
         }
     }
@@ -1098,5 +1209,36 @@ mod tests {
         assert!(!handle.snapshot().require_review_before_merge);
 
         handle.send(DaemonCommand::Shutdown);
+    }
+
+    #[tokio::test]
+    async fn daemon_automatically_logs_failed_command_to_bugs_md() {
+        let mut handle = GuardianDaemon::start(None, None).await.unwrap();
+        let md_path = PathBuf::from(handle.snapshot().error_journal_path);
+
+        handle.send(DaemonCommand::RunManualCommand {
+            cwd: std::env::current_dir().unwrap(),
+            command: "exit 1".into(),
+        });
+
+        let mut recorded = false;
+        for _ in 0..8 {
+            if tokio::time::timeout(Duration::from_secs(3), handle.snapshot_rx.changed())
+                .await
+                .is_ok()
+                && handle.snapshot().recorded_errors_count >= 1
+            {
+                recorded = true;
+                break;
+            }
+        }
+        assert!(recorded, "erro deveria ser gravado automaticamente no ErrorJournal");
+        let content = std::fs::read_to_string(&md_path).unwrap();
+        assert!(content.contains("SHELL_ERROR"));
+
+        handle.send(DaemonCommand::Shutdown);
+        if let Some(parent) = md_path.parent() {
+            let _ = std::fs::remove_dir_all(parent);
+        }
     }
 }

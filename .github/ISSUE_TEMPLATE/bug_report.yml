@@ -1,0 +1,37 @@
+name: Bug Report
+description: Reportar um bug, erro ou crash do RepoGuardian
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Dica: o **RepoGuardian** grava erros e crashes automaticamente em `%LOCALAPPDATA%\RepoGuardian\BUGS_AND_ERRORS.md` (ou clique em **`[B] BUGS.MD`** dentro do app). Cole o trecho relevante abaixo.
+  - type: textarea
+    id: description
+    attributes:
+      label: Descrição do problema
+      placeholder: Descreva o que aconteceu e o que era esperado.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Versão / Ambiente
+      placeholder: "ex.: v0.4.1 · Windows 11 · claude-cli"
+    validations:
+      required: true
+  - type: textarea
+    id: journal
+    attributes:
+      label: Entrada automática do BUGS_AND_ERRORS.md / Logs
+      render: text
+      placeholder: Cole aqui a entrada gerada automaticamente pelo ErrorJournal.
+  - type: checkboxes
+    id: mode
+    attributes:
+      label: Modo ativo no momento do erro
+      options:
+        - label: Modo AUTÔNOMO
+        - label: Modo MANUAL
+        - label: Sandbox Docker (--network=none)
