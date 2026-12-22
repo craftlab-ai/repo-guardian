@@ -41,17 +41,30 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build release binary
         run: cargo build --release -p guardian-ui
-      - name: Package asset and checksum
+      - name: Build Windows Installer (Inno Setup)
         shell: pwsh
         run: |
           $tag = "${{ github.ref_name }}"
-          $asset = "repoguardian-$tag-windows-x86_64.exe"
-          Copy-Item "target/release/guardian-ui.exe" $asset
-          $hash = (Get-FileHash $asset -Algorithm SHA256).Hash.ToLower()
-          "$hash  $asset" | Out-File -Encoding ascii "SHA256SUMS.txt"
+          $ver = $tag.TrimStart("v")
+          $dist = "target/release/dist"
+          New-Item -ItemType Directory -Force $dist | Out-Null
+          $portable = "$dist/repoguardian-$tag-windows-x86_64.exe"
+          Copy-Item -Force "target/release/guardian-ui.exe" $portable
+          iscc "/DAppVersion=$ver" "installer/repoguardian.iss"
+          $setup = "$dist/repoguardian-$tag-windows-x64-setup.exe"
+          $lines = @()
+          foreach ($f in @($portable, $setup)) {
+            if (Test-Path $f) {
+              $hash = (Get-FileHash $f -Algorithm SHA256).Hash.ToLower()
+              $name = Split-Path $f -Leaf
+              $lines += "$hash  $name"
+            }
+          }
+          $lines | Out-File -Encoding ascii "$dist/SHA256SUMS.txt"
       - name: Upload to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            repoguardian-*-windows-x86_64.exe
-            SHA256SUMS.txt
+            target/release/dist/repoguardian-*-windows-x86_64.exe
+            target/release/dist/repoguardian-*-windows-x64-setup.exe
+            target/release/dist/SHA256SUMS.txt

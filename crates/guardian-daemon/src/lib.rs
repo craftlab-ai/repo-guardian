@@ -6,8 +6,11 @@ use guardian_core::{
     ReviewDecision, RiskLevel, RiskPolicy, Severity, Transition,
 };
 use guardian_poller::{format_pr_body, GitHubPrClient, MergeMethod, SmartPoller};
-use guardian_sandbox::{sanitize_branch_name, SandboxRunner, WorktreeSandbox};
+use guardian_sandbox::{
+    sanitize_branch_name, scan_local_security, RebaseOutcome, SandboxRunner, WorktreeSandbox,
+};
 use guardian_storage::{ErrorJournal, ErrorRecord, SecretVault, Storage};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::process::Command;
@@ -64,6 +67,11 @@ pub enum DaemonCommand {
         repo_id: String,
     },
     PollNow,
+    WatchPrsNow,
+    ScanLocalSecurity {
+        repo_name: String,
+        local_repo_path: PathBuf,
+    },
     RemediateIncident {
         incident_id: String,
         local_repo_path: PathBuf,
@@ -113,6 +121,7 @@ struct SharedState {
     has_github_token: bool,
     db_path: String,
     byos_accounts: Vec<ByosAccount>,
+    repo_local_paths: HashMap<String, PathBuf>,
     logs: Vec<LogEntry>,
     etag_304_hits: u64,
     etag_total_polls: u64,
@@ -224,6 +233,7 @@ impl GuardianDaemon {
             has_github_token,
             db_path: db_label,
             byos_accounts,
+            repo_local_paths: HashMap::new(),
             logs: Vec::new(),
             etag_304_hits: 0,
             etag_total_polls: 0,
@@ -371,6 +381,25 @@ impl GuardianDaemon {
                             run_poll_cycle(st, sn, nf, true).await;
                         });
                     }
+                    DaemonCommand::WatchPrsNow => {
+                        let st = state_cmd.clone();
+                        let sn = snap_cmd.clone();
+                        let nf = notify_cmd.clone();
+                        tokio::spawn(async move {
+                            run_pr_watcher_cycle(st, sn, nf).await;
+                        });
+                    }
+                    DaemonCommand::ScanLocalSecurity {
+                        repo_name,
+                        local_repo_path,
+                    } => {
+                        let st = state_cmd.clone();
+                        let sn = snap_cmd.clone();
+                        let nf = notify_cmd.clone();
+                        tokio::spawn(async move {
+                            run_local_security_scan(st, sn, nf, repo_name, local_repo_path).await;
+                        });
+                    }
                     DaemonCommand::RemediateIncident {
                         incident_id,
                         local_repo_path,
@@ -432,21 +461,28 @@ impl GuardianDaemon {
             }
         });
 
-        // Loop adaptativo de polling ETag (checa a cada 10s quais repos venceram `poll_interval_secs`)
+        // Loop adaptativo de polling ETag + Watcher periódico pós-PR
         let state_bg = state.clone();
         let snap_bg = snapshot_tx.clone();
         let notify_bg = on_update.clone();
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(std::time::Duration::from_secs(10));
+            let mut ticks: u64 = 0;
             ticker.tick().await;
             loop {
                 ticker.tick().await;
+                ticks += 1;
                 let should_poll = {
                     let s = state_bg.lock().await;
                     !s.paused && s.mode == OperatingMode::Autonomous
                 };
                 if should_poll {
                     run_poll_cycle(state_bg.clone(), snap_bg.clone(), notify_bg.clone(), false).await;
+                    // A cada 60s (6 ticks de 10s), verifica saúde dos PRs abertos / conflitos de rebase
+                    if ticks.is_multiple_of(6) {
+                        run_pr_watcher_cycle(state_bg.clone(), snap_bg.clone(), notify_bg.clone())
+                            .await;
+                    }
                 }
             }
         });
@@ -532,6 +568,8 @@ async fn run_autonomous_remediation(
             .storage
             .update_incident_state(&inc.id, inc.state, inc.attempts, inc.pr_number)
             .await;
+        s.repo_local_paths
+            .insert(inc.repo_name.clone(), local_repo_path.clone());
         s.push_log("INFO", format!("iniciando remediação autônoma para {}", inc.id));
         publish(&s, &snap_tx, &on_update).await;
 
@@ -1053,6 +1091,279 @@ async fn run_poll_cycle(
             }
         }
         publish(&s, &snap_tx, &on_update).await;
+    }
+}
+
+/// Watcher automático pós-PR: monitora saúde dos PRs abertos (`check_pr_health`) fora do Mutex,
+/// executa `auto_rebase` + `--force-with-lease` se detectar conflito (`mergeable == Some(false)`),
+/// ou escala com `REBASE_CONFLICT` no `ErrorJournal`.
+async fn run_pr_watcher_cycle(
+    state: Arc<Mutex<SharedState>>,
+    snap_tx: watch::Sender<DaemonSnapshot>,
+    on_update: Option<Arc<dyn Fn() + Send + Sync>>,
+) {
+    let (open_prs, repos, pr_client, local_paths, policy, has_token) = {
+        let s = state.lock().await;
+        let incidents = s.storage.list_incidents().await.unwrap_or_default();
+        let tracked: Vec<Incident> = incidents
+            .into_iter()
+            .filter(|i| {
+                matches!(i.state, IncidentState::PrOpened | IncidentState::WaitingReview)
+                    && i.pr_number.is_some()
+            })
+            .collect();
+        let repos = s.storage.list_repositories().await.unwrap_or_default();
+        (
+            tracked,
+            repos,
+            s.pr_client.clone(),
+            s.repo_local_paths.clone(),
+            s.policy.clone(),
+            s.has_github_token,
+        )
+    };
+
+    if open_prs.is_empty() || !has_token {
+        return;
+    }
+
+    let Some(token) = SecretVault::get_git_token("github").ok().flatten() else {
+        return;
+    };
+
+    for mut inc in open_prs {
+        let Some(pr_num) = inc.pr_number else {
+            continue;
+        };
+
+        // Chamada HTTP sempre fora do Mutex
+        let health = match pr_client.check_pr_health(&inc.repo_name, &token, pr_num).await {
+            Ok(h) => h,
+            Err(e) => {
+                let mut s = state.lock().await;
+                s.record_error(
+                    "PR_ERROR",
+                    Some(inc.id.clone()),
+                    Some(inc.repo_name.clone()),
+                    format!("PR watcher falhou ao checar PR #{pr_num}"),
+                    e.to_string(),
+                );
+                s.push_log("WARN", format!("watcher PR #{pr_num} falhou: {e}"));
+                publish(&s, &snap_tx, &on_update).await;
+                continue;
+            }
+        };
+
+        // Conflito detectado: tenta auto_rebase quando temos o caminho local do repo
+        if health.mergeable == Some(false) {
+            if let (Some(local_path), Some(branch)) =
+                (local_paths.get(&inc.repo_name), inc.branch.clone())
+            {
+                let base_branch = repos
+                    .iter()
+                    .find(|r| r.id == inc.repo_id)
+                    .map(|r| r.default_branch.as_str())
+                    .unwrap_or("main");
+                let sandbox = WorktreeSandbox::new(local_path, SandboxRunner::LocalProcess);
+                if let Ok(wt) = sandbox.create_worktree(&inc.id, &branch).await {
+                    let outcome = sandbox.auto_rebase(&wt, base_branch).await;
+                    match outcome {
+                        Ok(RebaseOutcome::Clean) => {
+                            let push_res = sandbox.force_push_with_lease(&wt, &branch).await;
+                            let _ = sandbox.remove_worktree(&wt).await;
+                            let mut s = state.lock().await;
+                            match push_res {
+                                Ok(()) => s.push_log(
+                                    "PASS",
+                                    format!(
+                                        "auto-rebase limpo em PR #{pr_num} ({branch} sobre {base_branch})"
+                                    ),
+                                ),
+                                Err(e) => {
+                                    s.record_error(
+                                        "PR_ERROR",
+                                        Some(inc.id.clone()),
+                                        Some(inc.repo_name.clone()),
+                                        format!("Falha no force-with-lease após rebase do PR #{pr_num}"),
+                                        e.to_string(),
+                                    );
+                                    s.push_log("WARN", format!("push pós-rebase PR #{pr_num} falhou: {e}"));
+                                }
+                            }
+                            publish(&s, &snap_tx, &on_update).await;
+                        }
+                        Ok(RebaseOutcome::Conflict) => {
+                            let _ = sandbox.remove_worktree(&wt).await;
+                            let mut s = state.lock().await;
+                            let _ = Transition::apply(&mut inc, IncidentState::Escalated);
+                            let _ = s
+                                .storage
+                                .update_incident_state(
+                                    &inc.id,
+                                    inc.state,
+                                    inc.attempts,
+                                    inc.pr_number,
+                                )
+                                .await;
+                            s.record_error(
+                                "REBASE_CONFLICT",
+                                Some(inc.id.clone()),
+                                Some(inc.repo_name.clone()),
+                                format!("Conflito no auto-rebase do PR #{pr_num}; incidente escalado"),
+                                format!("branch={branch} base={base_branch}"),
+                            );
+                            s.push_log(
+                                "WARN",
+                                format!("conflito no auto-rebase do PR #{pr_num} → ESCALATED"),
+                            );
+                            publish(&s, &snap_tx, &on_update).await;
+                        }
+                        Err(e) => {
+                            let _ = sandbox.remove_worktree(&wt).await;
+                            let mut s = state.lock().await;
+                            s.push_log("WARN", format!("erro no auto-rebase PR #{pr_num}: {e}"));
+                            publish(&s, &snap_tx, &on_update).await;
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+
+        // PR aberto ficou com checks verdes -> promove para WAITING_REVIEW ou auto-merge real
+        if inc.state == IncidentState::PrOpened && health.checks_green && health.state == "open" {
+            let needs_review = policy.requires_checkpoint(inc.risk);
+            if needs_review {
+                {
+                    let mut s = state.lock().await;
+                    if Transition::apply(&mut inc, IncidentState::WaitingReview).is_ok() {
+                        let _ = s
+                            .storage
+                            .update_incident_state(
+                                &inc.id,
+                                inc.state,
+                                inc.attempts,
+                                inc.pr_number,
+                            )
+                            .await;
+                        s.push_log(
+                            "WAIT",
+                            format!("PR #{pr_num} com CI verde → aguardando revisão pré-merge"),
+                        );
+                        publish(&s, &snap_tx, &on_update).await;
+                    }
+                }
+                spawn_review_waiter(state.clone(), snap_tx.clone(), on_update.clone(), inc.id)
+                    .await;
+            } else {
+                let merged = pr_client
+                    .merge_pull_request(
+                        &inc.repo_name,
+                        &token,
+                        pr_num,
+                        &format!("fix({}): {}", inc.id, inc.title),
+                        MergeMethod::Squash,
+                    )
+                    .await;
+                let mut s = state.lock().await;
+                match merged {
+                    Ok(()) => {
+                        let _ = Transition::apply(&mut inc, IncidentState::Merged);
+                        let _ = s
+                            .storage
+                            .update_incident_state(&inc.id, inc.state, inc.attempts, inc.pr_number)
+                            .await;
+                        s.push_log("PASS", format!("watcher executou auto-merge do PR #{pr_num}"));
+                    }
+                    Err(e) => {
+                        s.record_error(
+                            "PR_ERROR",
+                            Some(inc.id.clone()),
+                            Some(inc.repo_name.clone()),
+                            format!("Watcher falhou no auto-merge do PR #{pr_num}"),
+                            e.to_string(),
+                        );
+                        s.push_log("WARN", format!("auto-merge watcher PR #{pr_num} falhou: {e}"));
+                    }
+                }
+                publish(&s, &snap_tx, &on_update).await;
+            }
+        }
+    }
+}
+
+/// Roda scanner de segurança local (`cargo-audit` / `npm audit`) e cria incidentes deduplicados no SQLite.
+async fn run_local_security_scan(
+    state: Arc<Mutex<SharedState>>,
+    snap_tx: watch::Sender<DaemonSnapshot>,
+    on_update: Option<Arc<dyn Fn() + Send + Sync>>,
+    repo_name: String,
+    local_repo_path: PathBuf,
+) {
+    {
+        let mut s = state.lock().await;
+        s.repo_local_paths
+            .insert(repo_name.clone(), local_repo_path.clone());
+        s.push_log(
+            "INFO",
+            format!("executando scanner de segurança em {}", local_repo_path.display()),
+        );
+        publish(&s, &snap_tx, &on_update).await;
+    }
+
+    match scan_local_security(&local_repo_path).await {
+        Ok(findings) => {
+            let mut s = state.lock().await;
+            let repos = s.storage.list_repositories().await.unwrap_or_default();
+            let repo_id = if let Some(r) = repos.iter().find(|r| r.full_name == repo_name) {
+                r.id.clone()
+            } else {
+                let id = format!("repo-{}", &uuid::Uuid::new_v4().to_string()[..6]);
+                let _ = s
+                    .storage
+                    .upsert_repository(&Repository {
+                        id: id.clone(),
+                        provider: "local".into(),
+                        full_name: repo_name.clone(),
+                        default_branch: "main".into(),
+                        etag: None,
+                        poll_interval_secs: 60,
+                        last_status_code: None,
+                        last_polled_at: None,
+                        require_review_before_merge: true,
+                    })
+                    .await;
+                id
+            };
+
+            let total = findings.len();
+            let mut inserted = 0usize;
+            for f in findings {
+                let inc = f.into_incident(&repo_id, &repo_name, s.policy.max_retries);
+                if s.storage.insert_incident_if_new(&inc).await.unwrap_or(false) {
+                    inserted += 1;
+                }
+            }
+            s.push_log(
+                if total == 0 { "PASS" } else { "WARN" },
+                format!(
+                    "security scan ({repo_name}): {total} vulnerabilidade(s), {inserted} novo(s) incidente(s)"
+                ),
+            );
+            publish(&s, &snap_tx, &on_update).await;
+        }
+        Err(e) => {
+            let mut s = state.lock().await;
+            s.record_error(
+                "SECURITY_SCAN_ERROR",
+                None,
+                Some(repo_name.clone()),
+                "Falha ao executar scanner de segurança local",
+                e.to_string(),
+            );
+            s.push_log("WARN", format!("security scan falhou: {e}"));
+            publish(&s, &snap_tx, &on_update).await;
+        }
     }
 }
 

@@ -177,6 +177,17 @@ impl GuardianApp {
             if i.key_pressed(Key::B) {
                 open_file_in_os(&snap.error_journal_path);
             }
+            if i.key_pressed(Key::S) {
+                let repo_name = snap
+                    .incidents
+                    .get(self.selected_idx)
+                    .map(|inc| inc.repo_name.clone())
+                    .unwrap_or_else(|| "local/workspace".into());
+                self.daemon.send(DaemonCommand::ScanLocalSecurity {
+                    repo_name,
+                    local_repo_path: PathBuf::from(self.remediate_repo_path.trim()),
+                });
+            }
             if i.key_pressed(Key::K) && i.modifiers.ctrl {
                 self.show_vault_modal = !self.show_vault_modal;
             }
@@ -262,6 +273,7 @@ impl eframe::App for GuardianApp {
                     key_hint(ui, "[X]", "rejeitar");
                     key_hint(ui, "[M]", "manual");
                     key_hint(ui, "[R]", "remediar");
+                    key_hint(ui, "[S]", "audit");
                     key_hint(ui, "[L]", "auditoria");
                     key_hint(ui, "[B]", &format!("bugs.md ({})", snap.recorded_errors_count));
                     key_hint(ui, "[P]", "poll");
@@ -341,7 +353,7 @@ impl GuardianApp {
                             .color(Palette::WHITE),
                     );
                     ui.add_space(8.0);
-                    ui.label(RichText::new("0.4.2-rs").size(11.0).color(Palette::GRAY_2));
+                    ui.label(RichText::new("0.5.0-rs").size(11.0).color(Palette::GRAY_2));
                 },
             );
 
@@ -1012,6 +1024,18 @@ impl GuardianApp {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if action_button(ui, "BUGS.MD", false).clicked() {
                             open_file_in_os(&snap.error_journal_path);
+                        }
+                        ui.add_space(4.0);
+                        if action_button(ui, "AUDIT", false).clicked() {
+                            let repo_name = snap
+                                .incidents
+                                .get(self.selected_idx)
+                                .map(|inc| inc.repo_name.clone())
+                                .unwrap_or_else(|| "local/workspace".into());
+                            self.daemon.send(DaemonCommand::ScanLocalSecurity {
+                                repo_name,
+                                local_repo_path: PathBuf::from(self.remediate_repo_path.trim()),
+                            });
                         }
                     });
                 });

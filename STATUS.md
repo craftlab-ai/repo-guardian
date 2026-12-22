@@ -1,8 +1,8 @@
 # STATUS — RepoGuardian
 
 ## Estado Atual
-- **Versão publicada:** `v0.4.2` ([craftlab-ai/repo-guardian](https://github.com/craftlab-ai/repo-guardian))
-- **Qualidade:** `cargo clippy --workspace --all-targets -- -D warnings` (0 avisos) · **20/20 testes** passando · executável Windows `11,48 MB`.
+- **Versão publicada:** `v0.5.0` ([craftlab-ai/repo-guardian](https://github.com/craftlab-ai/repo-guardian))
+- **Qualidade:** `scripts/verify.ps1` (guardrails + `clippy -D warnings` + **24/24 testes** incluindo E2E HTTP mock) · binário portátil + instalador Windows (Inno Setup).
 
 ## Feito
 - [x] **Fase 0:** Arquitetura definitiva (`docs/ARCHITECTURE.md`) + 6 explorações visuais (`docs/ui-concepts/`), fechado no visual **06 · Terminal Preto (3 Cores)**.
@@ -13,12 +13,12 @@
 - [x] **v0.4.1:** `ErrorJournal` automático (`BUGS_AND_ERRORS.md` + `errors.jsonl` + espelho em repo local), `std::panic::set_hook`, atalho `[B] BUGS.MD` e templates de issue GitHub.
 - [x] **v0.4.2:** Auditoria profunda com correção dos **9 bugs** (concorrência sem lock em HTTP, auto-merge remoto real, wrappers `.cmd` no Windows, bypass `untracked` em `RiskPolicy`, backoff adaptativo + `PollNow` assíncrono, sanitização/limpeza de worktree, Checks API do GitHub Actions, `SqliteConnectOptions::new().filename`, UX de botões pré-merge + remoção de repos).
 - [x] **Harness Completo (Marlon Harness Forge):** `AGENTS.md`, `PRD.md`, `STATUS.md`, `.agents/rules/`, `.agents/skills/`, `.agents/hooks.json` e `scripts/verify.ps1`.
+- [x] **v0.5.0:** Watcher automático pós-PR (`check_pr_health` + `auto_rebase` + `--force-with-lease`), scanner de segurança local (`cargo-audit` / `npm audit` + atalho `[S] AUDIT`), testes E2E com servidor HTTP mock local TCP (`guardian-poller/tests/e2e_mock_http.rs`) e instalador Windows Inno Setup (`installer/repoguardian.iss` + workflow de release).
 
-## Próximos Passos (v0.5.0)
-- [ ] Implementar watcher automático pós-PR (`check_pr_health` periódico + `auto_rebase` quando `mergeable == false`).
-- [ ] Integrar scanner de segurança local (`cargo-audit` / vulnerabilidades) criando incidentes automaticamente.
-- [ ] Adicionar testes end-to-end com servidor HTTP mock local (`wiremock`/TCP) validando fluxo completo de `SmartPoller` e `GitHubPrClient`.
-- [ ] Gerar instalador Windows (`.msi` / Inno Setup) no workflow de release.
+## Próximos Passos (v0.6.0)
+- [ ] Suporte a provedores Git adicionais (GitLab / Bitbucket).
+- [ ] Responder automaticamente a comentários de review em PRs abertos usando o provedor BYOS.
+- [ ] Exportação de métricas históricas em CSV/JSON direto da auditoria SQLite.
 
 ## Decisões Tomadas
 - **2026-12-22:** Adotar **100% Rust** sem Python/Node/WebView e interface nativa em **`egui`** (descartado `iced` por escolha do Marlon).

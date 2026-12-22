@@ -14,11 +14,13 @@ Transformar a fila passiva de falhas de CI, vulnerabilidades e débito técnico 
 - [x] Interface desktop nativa em **`egui`** (**Terminal Preto · 3 Cores**), cofre nativo `keyring`, bandeja do sistema (`tray-icon`) e notificações nativas (`notify-rust`).
 - [x] Registro automático de bugs e erros (`ErrorJournal` em `BUGS_AND_ERRORS.md` + `errors.jsonl` + `std::panic::set_hook`).
 
-## Próximas Evoluções (v0.5+)
-- [ ] Watcher automático pós-PR (reagir a conflitos/comentários de review com `auto_rebase` + re-validação).
-- [ ] Scanners de segurança locais (`cargo-audit`, `npm audit`, Trivy) alimentando a fila de incidentes.
+## Próximas Evoluções (v0.5.0 Concluído · v0.6+ Backlog)
+- [x] Watcher automático pós-PR (`check_pr_health` periódico + `auto_rebase` com `--force-with-lease` quando `mergeable == false`).
+- [x] Scanners de segurança locais (`cargo-audit` e `npm audit`) alimentando a fila de incidentes deduplicados.
+- [x] Testes end-to-end com servidor HTTP mock local (TCP) cobrindo `SmartPoller` e `GitHubPrClient`.
+- [x] Instalador nativo Windows via Inno Setup (`installer/repoguardian.iss`) com opção de auto-start integrado ao CI de release.
 - [ ] Suporte a provedores Git adicionais (GitLab / Bitbucket).
-- [ ] Instalador nativo Windows (`.msi` / Inno Setup) + opção de auto-start.
+- [ ] Revisão automática de comentários de PR via agente BYOS.
 
 ## Fora de Escopo (Agora)
 - Não é um SDLC completo de criação de produto do zero (concepção, UX, especificação de features novas).

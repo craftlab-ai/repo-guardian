@@ -10,7 +10,7 @@ O RepoGuardian monitora repositórios via polling adaptativo (`ETag` / `304 Not 
 
 Baixe o executável nativo standalone (binário único, ~11 MB, sem dependências de Node/Python/WebView):
 
-👉 **[Última Release (`repoguardian-v0.4.2-windows-x86_64.exe`)](https://github.com/craftlab-ai/repo-guardian/releases/latest)**
+👉 **[Última Release (`v0.5.0` — Portátil `.exe` + Instalador Windows `setup.exe`)](https://github.com/craftlab-ai/repo-guardian/releases/latest)**
 
 ---
 
@@ -22,6 +22,7 @@ Baixe o executável nativo standalone (binário único, ~11 MB, sem dependência
 - **Checkpoint Pré-Merge Persistente:** suspende o fluxo antes do merge em um `tokio::sync::oneshot` espelhado no SQLite WAL — mesmo fechando o app, o checkpoint sobrevive ao reinício.
 - **Cofre Nativo do SO:** o token GitHub fica salvo exclusivamente no Gerenciador de Credenciais do SO (`keyring`), nunca em texto puro no banco.
 - **Registro Automático de Bugs e Erros:** todo erro de polling, BYOS, sandbox, PR/merge, console manual ou crash (`panic::set_hook`) é anexado automaticamente em `BUGS_AND_ERRORS.md` + `errors.jsonl` (com espelho em `docs/BUGS_AND_ERRORS.md` no repo local).
+- **Watcher Pós-PR & Scanner de Segurança (`v0.5.0`):** monitora saúde de PRs abertos (`check_pr_health`), executa `auto_rebase` + `--force-with-lease` em conflitos (escalando com `REBASE_CONFLICT` se conflitar) e roda `cargo-audit` / `npm audit` criando incidentes deduplicados automaticamente.
 
 ---
 
@@ -72,6 +73,7 @@ cargo build --release -p guardian-ui
 | `M` | Alternar entre **AUTÔNOMO** e **MANUAL** |
 | `A` / `X` | **Aprovar e Merge** / **Rejeitar Patch** no checkpoint pré-merge |
 | `R` | Abrir modal **Remediar Local** (worktree + validação local ou Docker) |
+| `S` | Executar **Scanner de Segurança** local (`cargo-audit` / `npm audit`) |
 | `L` | Alternar painel inferior entre **Logs/Console** e **Auditoria SQLite** |
 | `B` | Abrir **`BUGS_AND_ERRORS.md`** (registro automático de erros e crashes) |
 | `P` | Disparar polling ETag imediato |

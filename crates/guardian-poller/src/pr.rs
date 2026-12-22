@@ -45,13 +45,17 @@ pub struct GitHubPrClient {
 
 impl GitHubPrClient {
     pub fn new() -> Result<Self> {
+        Self::with_api_base("https://api.github.com")
+    }
+
+    pub fn with_api_base(api_base: impl Into<String>) -> Result<Self> {
         let client = Client::builder()
-            .user_agent("RepoGuardian/0.3 (100% Rust)")
+            .user_agent("RepoGuardian/0.5 (100% Rust)")
             .timeout(Duration::from_secs(20))
             .build()?;
         Ok(Self {
             client,
-            api_base: "https://api.github.com".into(),
+            api_base: api_base.into().trim_end_matches('/').to_owned(),
         })
     }
 

@@ -1929,10 +1929,14 @@ name = "guardian-sandbox"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "guardian-agents",
  "guardian-core",
+ "serde",
+ "serde_json",
  "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]

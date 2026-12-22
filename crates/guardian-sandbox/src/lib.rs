@@ -1,3 +1,9 @@
+pub mod security;
+
+pub use security::{
+    parse_cargo_audit_json, parse_npm_audit_json, scan_local_security, SecurityFinding,
+};
+
 use anyhow::{bail, Context, Result};
 use guardian_agents::{AgentTaskRequest, ProviderOrchestrator};
 use guardian_core::PatchSummary;
@@ -169,6 +175,22 @@ impl WorktreeSandbox {
             warn!(base = %base_branch, "conflito detectado no auto-rebase; abortado com segurança");
             Ok(RebaseOutcome::Conflict)
         }
+    }
+
+    /// Atualiza branch remota após auto-rebase limpo usando `--force-with-lease` (nunca `--force` cego).
+    pub async fn force_push_with_lease(&self, worktree: &Path, branch: &str) -> Result<()> {
+        let push = Command::new("git")
+            .current_dir(worktree)
+            .args(["push", "--force-with-lease", "origin", branch])
+            .output()
+            .await?;
+        if !push.status.success() {
+            bail!(
+                "git push --force-with-lease falhou: {}",
+                String::from_utf8_lossy(&push.stderr)
+            );
+        }
+        Ok(())
     }
 
     /// Coleta `git diff` e `git diff --numstat` reais do worktree — incluindo arquivos novos

@@ -23,19 +23,29 @@ pub struct PollOutcome {
 #[derive(Clone)]
 pub struct SmartPoller {
     client: Client,
+    api_base: String,
     min_interval_secs: u64,
     max_interval_secs: u64,
 }
 
 impl SmartPoller {
     pub fn new(min_interval_secs: u64, max_interval_secs: u64) -> Result<Self> {
+        Self::with_api_base(min_interval_secs, max_interval_secs, "https://api.github.com")
+    }
+
+    pub fn with_api_base(
+        min_interval_secs: u64,
+        max_interval_secs: u64,
+        api_base: impl Into<String>,
+    ) -> Result<Self> {
         let client = Client::builder()
-            .user_agent("RepoGuardian/0.1 (100% Rust)")
+            .user_agent("RepoGuardian/0.5 (100% Rust)")
             .timeout(Duration::from_secs(15))
             .build()?;
 
         Ok(Self {
             client,
+            api_base: api_base.into().trim_end_matches('/').to_owned(),
             min_interval_secs: min_interval_secs.max(5),
             max_interval_secs: max_interval_secs.max(30),
         })
@@ -61,8 +71,8 @@ impl SmartPoller {
         github_token: Option<&str>,
     ) -> Result<PollOutcome> {
         let url = format!(
-            "https://api.github.com/repos/{}/actions/runs?status=failure&per_page=10",
-            repo.full_name
+            "{}/repos/{}/actions/runs?status=failure&per_page=10",
+            self.api_base, repo.full_name
         );
 
         let mut req = self
