@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RepoGuardian — 02 Minimalismo Funcional</title>
+  <style>
+    :root {
+      --bg: #fafafa;
+      --surface: #ffffff;
+      --sidebar: #f4f4f5;
+      --line: #e4e4e7;
+      --line-soft: #efefef;
+      --ink: #111113;
+      --ink-2: #52525b;
+      --ink-3: #8b8b95;
+      --ok: #15803d;
+      --warn: #b45309;
+      --err: #b91c1c;
+      --info: #1d4ed8;
+      --sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+      --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; height: 100%; background: var(--bg); color: var(--ink);
+      font: 13px/1.5 var(--sans); -webkit-font-smoothing: antialiased;
+    }
+    .app { display: grid; grid-template-columns: 224px 1fr; height: 100vh; }
+
+    /* Sidebar */
+    .sidebar {
+      background: var(--sidebar); border-right: 1px solid var(--line);
+      display: flex; flex-direction: column; padding: 14px 10px;
+    }
+    .brand {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 4px 8px 16px; font-weight: 600; font-size: 13px; letter-spacing: -0.01em;
+    }
+    .brand-state { font-size: 11px; color: var(--ok); font-weight: 500; display: flex; align-items: center; gap: 5px; }
+    .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; display: inline-block; }
+    .nav-group { margin-bottom: 18px; }
+    .nav-label { font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-3); padding: 0 8px 6px; }
+    .nav-item {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 6px 8px; border-radius: 5px; color: var(--ink-2); cursor: pointer; font-weight: 500;
+    }
+    .nav-item:hover { background: #eaecef; color: var(--ink); }
+    .nav-item.active { background: var(--surface); color: var(--ink); border: 1px solid var(--line); }
+    .count { font-family: var(--mono); font-size: 11px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+    .sidebar-foot {
+      margin-top: auto; border-top: 1px solid var(--line); padding: 12px 8px 2px;
+      font-size: 11px; color: var(--ink-2);
+    }
+    .kill-btn {
+      width: 100%; margin-top: 8px; padding: 6px 10px; background: var(--surface);
+      border: 1px solid var(--line); border-radius: 5px; color: var(--ink);
+      font: 500 12px var(--sans); cursor: pointer;
+    }
+    .kill-btn:hover { border-color: #c9c9cf; }
+
+    /* Workspace */
+    .workspace { display: grid; grid-template-columns: 1fr 460px; min-height: 0; overflow: hidden; }
+    .list-col { display: flex; flex-direction: column; min-height: 0; background: var(--surface); border-right: 1px solid var(--line); }
+    .head {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 16px 24px; border-bottom: 1px solid var(--line);
+    }
+    .head h1 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -0.015em; }
+    .head-sub { color: var(--ink-3); font-size: 12px; font-variant-numeric: tabular-nums; }
+
+    .metrics {
+      display: grid; grid-template-columns: repeat(4, 1fr);
+      border-bottom: 1px solid var(--line); padding: 0 24px;
+    }
+    .metric { padding: 14px 0; border-right: 1px solid var(--line-soft); padding-right: 16px; margin-right: 16px; }
+    .metric:last-child { border-right: none; margin-right: 0; padding-right: 0; }
+    .metric .label { font-size: 11px; color: var(--ink-3); }
+    .metric .val { font-size: 20px; font-weight: 600; letter-spacing: -0.02em; margin-top: 2px; font-variant-numeric: tabular-nums; }
+
+    /* Table */
+    .table-wrap { flex: 1; overflow: auto; }
+    table { width: 100%; border-collapse: collapse; }
+    th {
+      text-align: left; font-size: 11px; font-weight: 500; color: var(--ink-3);
+      padding: 10px 24px; border-bottom: 1px solid var(--line); background: var(--bg);
+      position: sticky; top: 0;
+    }
+    td { padding: 12px 24px; border-bottom: 1px solid var(--line-soft); vertical-align: middle; }
+    tr.row { cursor: pointer; }
+    tr.row:hover { background: #f8f8f9; }
+    tr.row.active { background: #f4f5f7; }
+    .inc-id { font-family: var(--mono); font-size: 11.5px; color: var(--ink-3); }
+    .inc-title { font-weight: 500; color: var(--ink); }
+    .inc-repo { font-size: 11.5px; color: var(--ink-3); margin-top: 1px; }
+    .status { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; }
+    .s-ok { color: var(--ok); }
+    .s-warn { color: var(--warn); }
+    .s-err { color: var(--err); }
+    .s-info { color: var(--info); }
+    .mono { font-family: var(--mono); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+
+    /* Detail inspector */
+    .detail { background: var(--bg); display: flex; flex-direction: column; min-height: 0; overflow: auto; }
+    .detail-head { padding: 16px 24px; border-bottom: 1px solid var(--line); background: var(--surface); }
+    .detail-kicker { font-family: var(--mono); font-size: 11px; color: var(--ink-3); }
+    .detail-title { margin: 4px 0 0; font-size: 15px; font-weight: 600; letter-spacing: -0.015em; }
+    .detail-sec { padding: 16px 24px; border-bottom: 1px solid var(--line); }
+    .sec-title { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--ink-3); margin-bottom: 8px; }
+    .detail-p { margin: 0; color: var(--ink-2); font-size: 12.5px; line-height: 1.55; }
+
+    .diff-box {
+      font-family: var(--mono); font-size: 11px; line-height: 1.55;
+      background: var(--surface); border: 1px solid var(--line); border-radius: 5px; overflow: hidden;
+    }
+    .diff-head { padding: 6px 10px; border-bottom: 1px solid var(--line); color: var(--ink-2); background: #f8f8f9; }
+    .dl { padding: 1px 10px; white-space: pre-wrap; }
+    .dl.del { background: #fef2f2; color: #991b1b; }
+    .dl.add { background: #f0fdf4; color: #166534; }
+
+    .checks { display: flex; flex-direction: column; gap: 6px; }
+    .check { display: flex; justify-content: space-between; font-size: 12px; color: var(--ink-2); }
+    .check b { font-weight: 500; color: var(--ok); font-family: var(--mono); font-size: 11px; }
+
+    .actions { display: flex; gap: 8px; padding: 16px 24px; }
+    .btn {
+      padding: 7px 12px; border-radius: 5px; font: 500 12px var(--sans);
+      cursor: pointer; border: 1px solid var(--line); background: var(--surface); color: var(--ink);
+    }
+    .btn.primary { background: var(--ink); color: #fff; border-color: var(--ink); }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <span>RepoGuardian</span>
+        <span class="brand-state"><i class="dot"></i>Ativo</span>
+      </div>
+      <div class="nav-group">
+        <div class="nav-label">Operação</div>
+        <div class="nav-item active"><span>Incidentes</span><span class="count">5</span></div>
+        <div class="nav-item"><span>Pull Requests</span><span class="count">2</span></div>
+        <div class="nav-item"><span>Repositórios</span><span class="count">4</span></div>
+      </div>
+      <div class="nav-group">
+        <div class="nav-label">Configuração</div>
+        <div class="nav-item"><span>Assinaturas BYOS</span><span class="count">3</span></div>
+        <div class="nav-item"><span>Políticas de Merge</span></div>
+        <div class="nav-item"><span>Auditoria</span></div>
+      </div>
+      <div class="sidebar-foot">
+        <div>SQLite WAL · 100% local</div>
+        <div style="color:var(--ink-3);margin-top:2px;">Claude Pro · Codex Team</div>
+        <button class="kill-btn">Pausar automação</button>
+      </div>
+    </aside>
+
+    <div class="workspace">
+      <main class="list-col">
+        <div class="head">
+          <h1>Incidentes</h1>
+          <span class="head-sub">Polling ETag 304: 91% · próximo ciclo em 14s</span>
+        </div>
+
+        <div class="metrics">
+          <div class="metric"><div class="label">Auto-merge (7d)</div><div class="val">14</div></div>
+          <div class="metric"><div class="label">Escalados</div><div class="val">1</div></div>
+          <div class="metric"><div class="label">Tempo médio p/ PR</div><div class="val">2m 18s</div></div>
+          <div class="metric"><div class="label">Cota de API gasta</div><div class="val">US$ 0</div></div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Incidente</th>
+                <th>Estado</th>
+                <th>Agente</th>
+                <th>Risco</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="row active">
+                <td>
+                  <div class="inc-title">Overflow no cálculo de retry_backoff</div>
+                  <div class="inc-repo"><span class="inc-id">#1042</span> · acme/payments-api</div>
+                </td>
+                <td><span class="status s-warn"><i class="dot"></i>Validando</span></td>
+                <td class="mono">claude (work)</td>
+                <td class="mono s-ok">Baixo</td>
+              </tr>
+              <tr class="row">
+                <td>
+                  <div class="inc-title">CVE-2026-1194 openssl bump 3.2.4</div>
+                  <div class="inc-repo"><span class="inc-id">#1041</span> · acme/auth-gateway · PR #388</div>
+                </td>
+                <td><span class="status s-info"><i class="dot"></i>PR aberto</span></td>
+                <td class="mono">codex (team)</td>
+                <td class="mono s-ok">Baixo</td>
+              </tr>
+              <tr class="row">
+                <td>
+                  <div class="inc-title">Migração altera índice unique em ledger</div>
+                  <div class="inc-repo"><span class="inc-id">#1040</span> · acme/core-ledger</div>
+                </td>
+                <td><span class="status s-err"><i class="dot"></i>Escalado</span></td>
+                <td class="mono">—</td>
+                <td class="mono s-err">Alto</td>
+              </tr>
+              <tr class="row">
+                <td>
+                  <div class="inc-title">Remover unwrap() no handler de webhook</div>
+                  <div class="inc-repo"><span class="inc-id">#1039</span> · acme/payments-api · PR #387</div>
+                </td>
+                <td><span class="status s-ok"><i class="dot"></i>Merged</span></td>
+                <td class="mono">claude (work)</td>
+                <td class="mono s-ok">Baixo</td>
+              </tr>
+              <tr class="row">
+                <td>
+                  <div class="inc-title">Definir timeout explícito no cliente Redis</div>
+                  <div class="inc-repo"><span class="inc-id">#1038</span> · acme/auth-gateway · PR #129</div>
+                </td>
+                <td><span class="status s-ok"><i class="dot"></i>Merged</span></td>
+                <td class="mono">gemini-cli</td>
+                <td class="mono s-ok">Baixo</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </main>
+
+      <aside class="detail">
+        <div class="detail-head">
+          <div class="detail-kicker">#INC-1042 · acme/payments-api · tentativa 2 de 3</div>
+          <h2 class="detail-title">Overflow no cálculo de retry_backoff</h2>
+        </div>
+
+        <div class="detail-sec">
+          <div class="sec-title">Causa raiz</div>
+          <p class="detail-p">
+            Ao receber múltiplos erros HTTP 429 consecutivos, <code>2_u64.pow(attempt)</code> estourava o limite de <code>u64</code> antes do <code>min(cap_ms)</code>, causando panic em produção.
+          </p>
+        </div>
+
+        <div class="detail-sec">
+          <div class="sec-title">Patch proposto</div>
+          <div class="diff-box">
+            <div class="diff-head">src/http/retry.rs</div>
+            <div class="dl del">- let mult = 2_u64.pow(attempt);</div>
+            <div class="dl del">- Duration::from_millis((base_ms * mult).min(cap_ms))</div>
+            <div class="dl add">+ let mult = 2_u64.checked_pow(attempt).unwrap_or(u64::MAX);</div>
+            <div class="dl add">+ let delay_ms = base_ms.saturating_mul(mult).min(cap_ms);</div>
+            <div class="dl add">+ Duration::from_millis(delay_ms)</div>
+          </div>
+        </div>
+
+        <div class="detail-sec">
+          <div class="sec-title">Validação em sandbox</div>
+          <div class="checks">
+            <div class="check"><span>cargo clippy -- -D warnings</span><b>PASS</b></div>
+            <div class="check"><span>cargo test --workspace (142)</span><b>PASS</b></div>
+            <div class="check"><span>Escopo restrito (1 arquivo)</span><b>OK</b></div>
+            <div class="check"><span>Política de auto-merge</span><b>ELIGÍVEL</b></div>
+          </div>
+        </div>
+
+        <div class="actions">
+          <button class="btn primary">Abrir PR agora</button>
+          <button class="btn">Escalar p/ humano</button>
+        </div>
+      </aside>
+    </div>
+  </div>
+</body>
+</html>

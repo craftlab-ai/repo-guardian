@@ -1,0 +1,21 @@
+# Rust build outputs
+/target/
+**/*.rs.bk
+
+# RepoGuardian local runtime data & isolated worktrees
+/.rg/
+*.db
+*.db-wal
+*.db-shm
+*.log
+
+# Secrets & local env
+.env
+.env.*
+
+# OS / IDE noise
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

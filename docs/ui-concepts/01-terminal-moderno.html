@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RepoGuardian — 01 Terminal Moderno</title>
+  <style>
+    :root {
+      --bg: #0c0d0e;
+      --bg-pane: #101214;
+      --bg-sel: #181c1f;
+      --line: #23272b;
+      --line-strong: #32383e;
+      --fg: #d4d8dc;
+      --fg-dim: #76808a;
+      --fg-bright: #f1f5f9;
+      --ok: #4ade80;
+      --warn: #eab308;
+      --err: #f87171;
+      --info: #60a5fa;
+      --add-bg: #112217;
+      --add-fg: #86efac;
+      --del-bg: #261416;
+      --del-fg: #fca5a5;
+      --mono: "JetBrains Mono", "Cascadia Code", "Fira Code", ui-monospace, SFMono-Regular, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; height: 100%; background: var(--bg); color: var(--fg);
+      font: 12px/1.45 var(--mono); overflow: hidden;
+    }
+    .app { display: grid; grid-template-rows: 30px 1fr 24px; height: 100vh; }
+
+    /* Top statusline */
+    .topbar {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 0 10px; background: #0a0b0c; border-bottom: 1px solid var(--line);
+      white-space: nowrap; gap: 16px;
+    }
+    .topbar-left, .topbar-right { display: flex; align-items: center; gap: 14px; }
+    .brand { color: var(--fg-bright); font-weight: 700; letter-spacing: 0.04em; }
+    .kv { color: var(--fg-dim); }
+    .kv b { color: var(--fg); font-weight: 600; }
+    .dot { display: inline-block; width: 6px; height: 6px; background: var(--ok); margin-right: 5px; vertical-align: middle; }
+    .dot.warn { background: var(--warn); }
+    .dot.err { background: var(--err); }
+    .tag { border: 1px solid var(--line-strong); padding: 1px 6px; color: var(--fg); font-size: 11px; }
+    .tag.ok { border-color: #245c38; color: var(--ok); }
+    .tag.warn { border-color: #6b530f; color: var(--warn); }
+    .tag.err { border-color: #6e2727; color: var(--err); }
+
+    /* Main 3-pane split */
+    .main {
+      display: grid; grid-template-columns: 310px 1fr 300px;
+      min-height: 0;
+    }
+    .pane {
+      display: flex; flex-direction: column; min-height: 0;
+      background: var(--bg-pane); border-right: 1px solid var(--line);
+    }
+    .pane:last-child { border-right: none; }
+    .pane-head {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 5px 10px; border-bottom: 1px solid var(--line);
+      color: var(--fg-dim); text-transform: uppercase; font-size: 11px; letter-spacing: 0.06em;
+      background: #0e1012;
+    }
+    .pane-head b { color: var(--fg-bright); font-weight: 600; }
+    .pane-body { flex: 1; overflow: auto; }
+
+    /* Incident list */
+    .section-label {
+      padding: 6px 10px 3px; color: var(--fg-dim); font-size: 10px;
+      text-transform: uppercase; letter-spacing: 0.08em; border-bottom: 1px dashed #1b1f23;
+    }
+    .item {
+      padding: 7px 10px; border-bottom: 1px solid #181b1e; cursor: pointer;
+      border-left: 2px solid transparent;
+    }
+    .item:hover { background: #14171a; }
+    .item.active { background: var(--bg-sel); border-left-color: var(--ok); }
+    .item-top { display: flex; justify-content: space-between; gap: 8px; }
+    .item-id { color: var(--fg-bright); font-weight: 600; }
+    .item-title { color: var(--fg); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .item-meta { color: var(--fg-dim); margin-top: 2px; font-size: 11px; display: flex; justify-content: space-between; }
+
+    .st-ok { color: var(--ok); }
+    .st-warn { color: var(--warn); }
+    .st-err { color: var(--err); }
+    .st-info { color: var(--info); }
+
+    /* Repo tree */
+    .repo-row {
+      display: flex; justify-content: space-between; padding: 5px 10px;
+      border-bottom: 1px solid #16191c; font-size: 11px;
+    }
+    .repo-row .name { color: var(--fg); }
+    .repo-row .etag { color: var(--fg-dim); }
+
+    /* Center pane: Diff + Sandbox */
+    .center-split { display: grid; grid-template-rows: auto 1fr 190px; height: 100%; min-height: 0; }
+    .meta-grid {
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px;
+      padding: 8px 12px; border-bottom: 1px solid var(--line); background: #0f1113;
+    }
+    .meta-cell .k { color: var(--fg-dim); font-size: 10px; text-transform: uppercase; }
+    .meta-cell .v { color: var(--fg-bright); margin-top: 1px; }
+
+    .diff { padding: 8px 0; font-size: 11.5px; line-height: 1.5; }
+    .diff-file { padding: 3px 12px; color: var(--info); background: #12161a; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+    .dl { display: grid; grid-template-columns: 44px 1fr; padding: 0 12px; white-space: pre; }
+    .dl .ln { color: var(--fg-dim); user-select: none; }
+    .dl.add { background: var(--add-bg); color: var(--add-fg); }
+    .dl.del { background: var(--del-bg); color: var(--del-fg); }
+    .dl.hunk { color: #94a3b8; background: #14181c; }
+
+    .sandbox-pane { border-top: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+    .log-stream { padding: 8px 12px; overflow: auto; font-size: 11px; line-height: 1.5; color: #b7c0c9; }
+    .log-ts { color: #56606b; }
+    .log-lvl-ok { color: var(--ok); }
+    .log-lvl-inf { color: var(--info); }
+    .log-lvl-wrn { color: var(--warn); }
+
+    /* Right pane: BYOS + Trace */
+    .acct { padding: 8px 10px; border-bottom: 1px solid #181b1e; }
+    .acct-row { display: flex; justify-content: space-between; align-items: center; }
+    .acct-name { color: var(--fg-bright); font-weight: 600; }
+    .acct-sub { color: var(--fg-dim); font-size: 11px; margin-top: 2px; }
+    .bar { height: 4px; background: #1f2428; margin-top: 5px; }
+    .bar > i { display: block; height: 100%; background: var(--ok); }
+    .bar > i.warn { background: var(--warn); }
+
+    .state-chain { padding: 8px 10px; border-bottom: 1px solid var(--line); line-height: 1.7; font-size: 11px; }
+    .sc-step { display: flex; justify-content: space-between; color: var(--fg-dim); }
+    .sc-step.done { color: var(--ok); }
+    .sc-step.curr { color: var(--warn); font-weight: 700; }
+
+    /* Bottom keybind bar */
+    .bottombar {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 0 10px; background: #0a0b0c; border-top: 1px solid var(--line);
+      font-size: 11px; color: var(--fg-dim);
+    }
+    .keys { display: flex; gap: 14px; }
+    .key kbd {
+      background: #1a1e22; border: 1px solid var(--line-strong); color: var(--fg-bright);
+      padding: 0 4px; font-family: inherit; font-size: 10px; margin-right: 3px;
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="topbar-left">
+        <span class="brand">REPO-GUARDIAN v0.4.2-rs</span>
+        <span class="kv"><span class="dot"></span>daemon <b>UP 4d12h</b></span>
+        <span class="kv">db <b>sqlite:wal</b></span>
+        <span class="kv">poll <b>ETAG 304 · 91%</b></span>
+        <span class="kv">ratelimit <b>4812/5000</b></span>
+      </div>
+      <div class="topbar-right">
+        <span class="tag ok">AUTO-MERGE: LOW RISK</span>
+        <span class="kv">sandbox <b>docker:ok</b></span>
+        <span class="tag warn">QUEUE: 3</span>
+      </div>
+    </header>
+
+    <div class="main">
+      <!-- LEFT PANE -->
+      <aside class="pane">
+        <div class="pane-head"><b>[1] Fila de Incidentes</b><span>j/k nav</span></div>
+        <div class="pane-body">
+          <div class="item active">
+            <div class="item-top"><span class="item-id">#INC-1042</span><span class="st-warn">VALIDATING</span></div>
+            <div class="item-title">retry_backoff overflow em HTTP 429</div>
+            <div class="item-meta"><span>acme/payments-api</span><span>claude · 2/3</span></div>
+          </div>
+          <div class="item">
+            <div class="item-top"><span class="item-id">#INC-1041</span><span class="st-info">PR_OPENED #388</span></div>
+            <div class="item-title">CVE-2026-1194 openssl bump 3.2.4</div>
+            <div class="item-meta"><span>acme/auth-gateway</span><span>codex · CI ok</span></div>
+          </div>
+          <div class="item">
+            <div class="item-top"><span class="item-id">#INC-1040</span><span class="st-err">ESCALATED</span></div>
+            <div class="item-title">migração sql altera índice unique</div>
+            <div class="item-meta"><span>acme/core-ledger</span><span>política: auth/db</span></div>
+          </div>
+          <div class="item">
+            <div class="item-top"><span class="item-id">#INC-1039</span><span class="st-ok">MERGED #387</span></div>
+            <div class="item-title">clippy::unwrap_used em webhook handler</div>
+            <div class="item-meta"><span>acme/payments-api</span><span>há 18 min</span></div>
+          </div>
+          <div class="item">
+            <div class="item-top"><span class="item-id">#INC-1038</span><span class="st-ok">MERGED #129</span></div>
+            <div class="item-title">timeout ausente no cliente redis</div>
+            <div class="item-meta"><span>acme/auth-gateway</span><span>há 2h 04m</span></div>
+          </div>
+
+          <div class="section-label">Repositórios (polling adaptativo)</div>
+          <div class="repo-row"><span class="name">acme/payments-api</span><span class="etag">304 · 14s</span></div>
+          <div class="repo-row"><span class="name">acme/auth-gateway</span><span class="etag">304 · 28s</span></div>
+          <div class="repo-row"><span class="name">acme/core-ledger</span><span class="etag">200 · 60s</span></div>
+          <div class="repo-row"><span class="name">acme/billing-worker</span><span class="etag">304 · 45s</span></div>
+        </div>
+      </aside>
+
+      <!-- CENTER PANE -->
+      <section class="pane">
+        <div class="pane-head"><b>[2] #INC-1042 — Diff &amp; Diagnóstico Local</b><span>worktree: .rg/wt-1042</span></div>
+        <div class="center-split">
+          <div class="meta-grid">
+            <div class="meta-cell"><div class="k">Causa Raiz</div><div class="v">pow() sem saturação (u64)</div></div>
+            <div class="meta-cell"><div class="k">Agente BYOS</div><div class="v">claude (conta: work)</div></div>
+            <div class="meta-cell"><div class="k">Risco</div><div class="v st-ok">BAIXO (1 arquivo)</div></div>
+            <div class="meta-cell"><div class="k">Política Merge</div><div class="v">AUTO após CI verde</div></div>
+          </div>
+
+          <div class="pane-body diff">
+            <div class="diff-file">src/http/retry.rs  (+5 -2)</div>
+            <div class="dl hunk"><span class="ln">@@</span><span>@@ -41,9 +41,12 @@ pub fn compute_backoff(attempt: u32, base_ms: u64) -&gt; Duration {</span></div>
+            <div class="dl"><span class="ln">41</span><span>    let cap_ms = 60_000_u64;</span></div>
+            <div class="dl del"><span class="ln">42</span><span>-   let mult = 2_u64.pow(attempt);</span></div>
+            <div class="dl del"><span class="ln">43</span><span>-   Duration::from_millis((base_ms * mult).min(cap_ms))</span></div>
+            <div class="dl add"><span class="ln">42</span><span>+   let mult = 2_u64.checked_pow(attempt).unwrap_or(u64::MAX);</span></div>
+            <div class="dl add"><span class="ln">43</span><span>+   let delay_ms = base_ms.saturating_mul(mult).min(cap_ms);</span></div>
+            <div class="dl add"><span class="ln">44</span><span>+   Duration::from_millis(delay_ms)</span></div>
+            <div class="dl"><span class="ln">45</span><span>}</span></div>
+            <div class="dl hunk"><span class="ln">@@</span><span>@@ tests/retry_test.rs (+4)</span></div>
+            <div class="dl add"><span class="ln">88</span><span>+ #[test]</span></div>
+            <div class="dl add"><span class="ln">89</span><span>+ fn backoff_saturates_on_large_attempt() {</span></div>
+            <div class="dl add"><span class="ln">90</span><span>+     assert_eq!(compute_backoff(99, 250), Duration::from_millis(60_000));</span></div>
+            <div class="dl add"><span class="ln">91</span><span>+ }</span></div>
+          </div>
+
+          <div class="sandbox-pane">
+            <div class="pane-head"><b>[3] Sandbox Output (bollard/docker)</b><span class="st-ok">exit 0 · 11.4s</span></div>
+            <div class="log-stream">
+              <div><span class="log-ts">01:38:11.04</span> <span class="log-lvl-inf">INFO</span>  worktree criado em .rg/wt-1042 (branch fix/inc-1042-backoff)</div>
+              <div><span class="log-ts">01:38:12.88</span> <span class="log-lvl-inf">INFO</span>  claude-cli sessão verificada via ~/.claude (sem API key)</div>
+              <div><span class="log-ts">01:38:19.42</span> <span class="log-lvl-wrn">WARN</span>  tentativa 1/3: teste falhou (base_ms * u64::MAX overflow)</div>
+              <div><span class="log-ts">01:38:24.10</span> <span class="log-lvl-inf">INFO</span>  patch refinado: saturating_mul aplicado</div>
+              <div><span class="log-ts">01:38:35.51</span> <span class="log-lvl-ok">PASS</span>  cargo clippy -- -D warnings (0 warnings)</div>
+              <div><span class="log-ts">01:38:38.92</span> <span class="log-lvl-ok">PASS</span>  cargo test --workspace (142 passed; 0 failed)</div>
+              <div><span class="log-ts">01:38:39.01</span> <span class="log-lvl-inf">INFO</span>  pronto para abrir PR em acme/payments-api</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- RIGHT PANE -->
+      <aside class="pane">
+        <div class="pane-head"><b>[4] Máquina de Estados</b><span>#INC-1042</span></div>
+        <div class="state-chain">
+          <div class="sc-step done"><span>✓ OBSERVED</span><span>01:38:02</span></div>
+          <div class="sc-step done"><span>✓ TRIAGED (sev:P2)</span><span>01:38:03</span></div>
+          <div class="sc-step done"><span>✓ DIAGNOSING</span><span>01:38:11</span></div>
+          <div class="sc-step done"><span>✓ PATCHING (2/3)</span><span>01:38:24</span></div>
+          <div class="sc-step curr"><span>► VALIDATING</span><span>agora</span></div>
+          <div class="sc-step"><span>· PR_OPENED</span><span>—</span></div>
+          <div class="sc-step"><span>· MONITORING</span><span>—</span></div>
+          <div class="sc-step"><span>· MERGED</span><span>—</span></div>
+        </div>
+
+        <div class="pane-head"><b>[5] Assinaturas BYOS</b><span>fila serial/conta</span></div>
+        <div class="pane-body">
+          <div class="acct">
+            <div class="acct-row"><span class="acct-name">claude (work)</span><span class="st-ok">ATIVO</span></div>
+            <div class="acct-sub">~/.claude · lock: #INC-1042 · cota 38%</div>
+            <div class="bar"><i style="width:38%"></i></div>
+          </div>
+          <div class="acct">
+            <div class="acct-row"><span class="acct-name">codex (team)</span><span class="st-info">IDLE</span></div>
+            <div class="acct-sub">~/.codex · OAuth ok · cota 61%</div>
+            <div class="bar"><i class="warn" style="width:61%"></i></div>
+          </div>
+          <div class="acct">
+            <div class="acct-row"><span class="acct-name">gemini-cli</span><span class="st-info">STANDBY</span></div>
+            <div class="acct-sub">sessão local ok · cota 19%</div>
+            <div class="bar"><i style="width:19%"></i></div>
+          </div>
+          <div class="acct">
+            <div class="acct-row"><span class="acct-name">ollama (fallback)</span><span class="fg-dim">OFFLINE-READY</span></div>
+            <div class="acct-sub">qwen2.5-coder:14b · 9.1 GB</div>
+          </div>
+        </div>
+      </aside>
+    </div>
+
+    <footer class="bottombar">
+      <div class="keys">
+        <span class="key"><kbd>Space</kbd>pausar daemon</span>
+        <span class="key"><kbd>a</kbd>forçar PR</span>
+        <span class="key"><kbd>r</kbd>retry</span>
+        <span class="key"><kbd>e</kbd>escalar</span>
+        <span class="key"><kbd>s</kbd>trocar conta BYOS</span>
+      </div>
+      <span>100% Rust · Iced/egui concept · sem WebView</span>
+    </footer>
+  </div>
+</body>
+</html>

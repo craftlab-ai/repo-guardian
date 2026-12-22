@@ -1,0 +1,11 @@
+[package]
+name = "guardian-sandbox"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+guardian-agents = { path = "../guardian-agents" }
+guardian-core = { path = "../guardian-core" }
+tokio.workspace = true
+tracing.workspace = true

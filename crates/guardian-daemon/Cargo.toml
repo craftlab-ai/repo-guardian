@@ -1,0 +1,16 @@
+[package]
+name = "guardian-daemon"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+guardian-agents = { path = "../guardian-agents" }
+guardian-core = { path = "../guardian-core" }
+guardian-poller = { path = "../guardian-poller" }
+guardian-sandbox = { path = "../guardian-sandbox" }
+guardian-storage = { path = "../guardian-storage" }
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true

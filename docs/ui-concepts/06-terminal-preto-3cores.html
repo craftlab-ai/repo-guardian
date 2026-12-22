@@ -1,0 +1,420 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RepoGuardian — 06 Terminal Preto (3 Cores)</title>
+  <style>
+    :root {
+      /* Estritamente 3 cores: Preto puro, Branco/Cinza neutro, 1 Âmbar cirúrgico */
+      --black: #000000;
+      --black-1: #070707;
+      --black-2: #0f0f0f;
+      --line: #1e1e1e;
+      --line-hi: #303030;
+      --white: #f2f2f2;
+      --gray-1: #9a9a9a;
+      --gray-2: #585858;
+      --accent: #e09f1f;
+      --accent-tint: #141006;
+      --mono: "JetBrains Mono", "Berkeley Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; height: 100%; background: var(--black); color: var(--white);
+      font: 11.5px/1.48 var(--mono); -webkit-font-smoothing: antialiased; overflow: hidden;
+    }
+    .app { display: grid; grid-template-rows: 38px 82px 1fr 26px; height: 100vh; }
+
+    /* Top bar */
+    .topbar {
+      display: grid; grid-template-columns: 1fr auto 1fr; align-items: center;
+      padding: 0 14px; background: var(--black); border-bottom: 1px solid var(--line);
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand b { color: var(--white); letter-spacing: 0.08em; font-size: 12px; }
+    .brand span { color: var(--gray-2); font-size: 11px; }
+
+    .mode-switch { display: inline-flex; border: 1px solid var(--line-hi); background: var(--black-1); }
+    .mode-btn {
+      border: 0; background: transparent; color: var(--gray-2);
+      padding: 5px 14px; font: 600 10.5px var(--mono); letter-spacing: 0.08em;
+      cursor: pointer; display: inline-flex; align-items: center; gap: 7px;
+    }
+    .mode-btn:first-child { border-right: 1px solid var(--line); }
+    .mode-btn.active { background: var(--black-2); color: var(--white); }
+    .sq { width: 6px; height: 6px; background: var(--accent); display: inline-block; }
+
+    .meta-r { justify-self: end; color: var(--gray-2); font-size: 10.5px; display: flex; gap: 14px; }
+    .meta-r b { color: var(--gray-1); font-weight: 500; }
+
+    /* 8-Stage Real-Time Cycle Strip */
+    .cycle { display: flex; flex-direction: column; border-bottom: 1px solid var(--line); background: var(--black-1); }
+    .cycle-bar {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 5px 14px; border-bottom: 1px solid var(--line);
+      font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--gray-2);
+    }
+    .cycle-bar b { color: var(--gray-1); font-weight: 600; }
+    .dag { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); flex: 1; }
+    .stage {
+      padding: 8px 12px; border-right: 1px solid var(--line);
+      display: flex; flex-direction: column; justify-content: space-between;
+      border-top: 2px solid transparent;
+    }
+    .stage:last-child { border-right: 0; }
+    .stage.curr { border-top-color: var(--accent); background: var(--accent-tint); }
+    .stage.muted { opacity: 0.45; }
+    .s-top { display: flex; justify-content: space-between; align-items: baseline; }
+    .s-k { font-size: 9.5px; color: var(--gray-2); letter-spacing: 0.06em; }
+    .stage.curr .s-k { color: var(--accent); }
+    .s-v { font-size: 14px; font-weight: 600; color: var(--white); font-variant-numeric: tabular-nums; }
+    .stage.curr .s-v { color: var(--accent); }
+    .s-sub { font-size: 10px; color: var(--gray-2); }
+    .stage.curr .s-sub { color: var(--gray-1); }
+
+    /* 3-Column Full-Bleed Architectural Hairline Grid */
+    .main { display: grid; grid-template-columns: 280px 1fr 275px; min-height: 0; }
+    .col { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); background: var(--black); }
+    .col:last-child { border-right: 0; }
+    .sec-head {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 6px 14px; border-bottom: 1px solid var(--line); background: var(--black-1);
+      font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--gray-2);
+    }
+    .sec-head b { color: var(--gray-1); font-weight: 600; }
+    .scroll { flex: 1; overflow: auto; }
+
+    /* Left: Incidents & Repos */
+    .inc {
+      padding: 10px 14px; border-bottom: 1px solid var(--line); cursor: pointer;
+      border-left: 2px solid transparent;
+    }
+    .inc:hover { background: var(--black-1); }
+    .inc.active { background: var(--black-2); border-left-color: var(--accent); }
+    .inc-top { display: flex; justify-content: space-between; font-size: 10.5px; }
+    .inc-id { color: var(--gray-1); }
+    .inc-st { color: var(--gray-2); }
+    .inc-st.acc { color: var(--accent); }
+    .inc-st.hi { color: var(--white); }
+    .inc-title { margin-top: 3px; color: var(--white); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .inc-sub { margin-top: 2px; font-size: 10px; color: var(--gray-2); display: flex; justify-content: space-between; }
+
+    .repo-row {
+      display: flex; justify-content: space-between; padding: 6px 14px;
+      border-bottom: 1px solid var(--line); font-size: 10.5px;
+    }
+    .repo-row:last-child { border-bottom: 0; }
+    .repo-row span:first-child { color: var(--gray-1); }
+    .repo-row span:last-child { color: var(--gray-2); font-variant-numeric: tabular-nums; }
+
+    /* Center: Checkpoint + Diff + Sandbox */
+    .checkpoint {
+      padding: 11px 16px; border-bottom: 1px solid var(--line);
+      border-left: 2px solid var(--accent); background: var(--accent-tint);
+      display: flex; align-items: center; justify-content: space-between; gap: 14px;
+    }
+    .checkpoint.manual {
+      border-left-color: var(--white); background: var(--black-2);
+    }
+    .cp-k { font-size: 10.5px; letter-spacing: 0.06em; color: var(--accent); font-weight: 600; }
+    .checkpoint.manual .cp-k { color: var(--white); }
+    .cp-d { font-size: 11px; color: var(--gray-1); margin-top: 2px; }
+    .cp-btns { display: flex; gap: 8px; flex-shrink: 0; }
+    .btn {
+      padding: 6px 12px; font: 600 10.5px var(--mono); letter-spacing: 0.04em;
+      cursor: pointer; background: transparent; color: var(--gray-1); border: 1px solid var(--line-hi);
+    }
+    .btn:hover { color: var(--white); border-color: var(--gray-1); }
+    .btn.primary { background: var(--accent); color: var(--black); border-color: var(--accent); }
+    .btn.primary:hover { opacity: 0.92; }
+
+    .diff { padding: 10px 0; font-size: 11.5px; line-height: 1.6; }
+    .diff-path {
+      display: flex; justify-content: space-between; padding: 0 16px 8px;
+      border-bottom: 1px solid var(--line); margin-bottom: 6px; color: var(--gray-1); font-size: 11px;
+    }
+    .dl { display: grid; grid-template-columns: 44px 1fr; padding: 0 16px; white-space: pre; }
+    .dl .ln { color: var(--gray-2); user-select: none; }
+    .dl.hunk { color: var(--gray-2); padding-top: 4px; padding-bottom: 2px; }
+    .dl.del { color: var(--gray-2); text-decoration: line-through; text-decoration-color: #3a3a3a; }
+    .dl.add { color: var(--white); background: #0e0e0e; }
+    .dl.ctx { color: var(--gray-1); }
+
+    .sandbox { border-top: 1px solid var(--line); background: var(--black-1); }
+    .logs { padding: 9px 16px; font-size: 10.8px; line-height: 1.55; color: var(--gray-1); }
+    .logs .ts { color: var(--gray-2); margin-right: 8px; }
+    .logs .hi { color: var(--white); font-weight: 600; }
+    .logs .acc { color: var(--accent); font-weight: 600; }
+
+    /* Right: Telemetry + BYOS + Sparkline */
+    .kpis { display: grid; grid-template-columns: 1fr 1fr; border-bottom: 1px solid var(--line); }
+    .kpi { padding: 10px 14px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+    .kpi:nth-child(2n) { border-right: 0; }
+    .kpi:nth-child(n+3) { border-bottom: 0; }
+    .kpi .k { font-size: 9.5px; color: var(--gray-2); letter-spacing: 0.06em; text-transform: uppercase; }
+    .kpi .v { font-size: 15px; font-weight: 600; color: var(--white); margin-top: 2px; font-variant-numeric: tabular-nums; }
+
+    .acct { padding: 10px 14px; border-bottom: 1px solid var(--line); }
+    .acct-top { display: flex; justify-content: space-between; font-size: 11px; }
+    .acct-top b { color: var(--white); font-weight: 500; }
+    .acct-sub { font-size: 10px; color: var(--gray-2); margin-top: 2px; }
+    .bar { height: 2px; background: var(--line); margin-top: 6px; }
+    .bar > i { display: block; height: 100%; background: var(--white); }
+    .bar > i.acc { background: var(--accent); }
+
+    .spark { padding: 10px 14px; border-top: 1px solid var(--line); background: var(--black-1); }
+    .spark-h { display: flex; justify-content: space-between; font-size: 10px; color: var(--gray-2); margin-bottom: 6px; }
+
+    /* Footer */
+    .footer {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 0 14px; background: var(--black); border-top: 1px solid var(--line);
+      font-size: 10.5px; color: var(--gray-2);
+    }
+    .keys { display: flex; gap: 16px; }
+    .keys b { color: var(--gray-1); font-weight: 600; }
+
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <b>REPO-GUARDIAN</b>
+        <span>0.4.2-rs</span>
+      </div>
+
+      <div class="mode-switch">
+        <button id="btnAuto" class="mode-btn active"><span class="sq"></span>AUTÔNOMO</button>
+        <button id="btnManual" class="mode-btn">MANUAL</button>
+      </div>
+
+      <div class="meta-r">
+        <span>DB <b>SQLITE:WAL</b></span>
+        <span>ETAG 304 <b>91.4%</b></span>
+        <span>BYOS <b>$0</b></span>
+      </div>
+    </header>
+
+    <section class="cycle">
+      <div class="cycle-bar">
+        <span><b id="pipeTitle">CICLO AUTÔNOMO — TEMPO REAL</b> · checkpoint obrigatório antes do merge</span>
+        <span>24H · <b>14 MERGED</b> · <b>1 REVISÃO</b></span>
+      </div>
+      <div class="dag">
+        <div class="stage"><div class="s-top"><span class="s-k">01 OBSERVED</span><span class="s-v">19</span></div><div class="s-sub">poll 14s</div></div>
+        <div class="stage"><div class="s-top"><span class="s-k">02 TRIAGED</span><span class="s-v">18</span></div><div class="s-sub">1 flaky</div></div>
+        <div class="stage"><div class="s-top"><span class="s-k">03 DIAGNOSING</span><span class="s-v">0</span></div><div class="s-sub">idle</div></div>
+        <div class="stage"><div class="s-top"><span class="s-k">04 PATCHING</span><span class="s-v">0</span></div><div class="s-sub">1.4 tries</div></div>
+        <div class="stage"><div class="s-top"><span class="s-k">05 VALIDATING</span><span class="s-v">0</span></div><div class="s-sub">142/142 ok</div></div>
+        <div class="stage"><div class="s-top"><span class="s-k">06 PR_OPENED</span><span class="s-v">#389</span></div><div class="s-sub">CI verde</div></div>
+        <div class="stage curr" id="stReview"><div class="s-top"><span class="s-k">07 REVISÃO</span><span class="s-v">1</span></div><div class="s-sub" id="stReviewSub">AGUARDANDO</div></div>
+        <div class="stage muted" id="stMerge"><div class="s-top"><span class="s-k">08 MERGE</span><span class="s-v">14</span></div><div class="s-sub">pré-merge</div></div>
+      </div>
+    </section>
+
+    <main class="main">
+      <!-- Left -->
+      <aside class="col">
+        <div class="sec-head"><b>INCIDENTES</b><span>j/k</span></div>
+        <div class="scroll">
+          <div class="inc active">
+            <div class="inc-top"><span class="inc-id">#1042</span><span class="inc-st acc" id="incSt">REVISÃO</span></div>
+            <div class="inc-title">retry_backoff overflow em HTTP 429</div>
+            <div class="inc-sub"><span>payments-api</span><span>PR #389</span></div>
+          </div>
+          <div class="inc">
+            <div class="inc-top"><span class="inc-id">#1041</span><span class="inc-st hi">MERGED</span></div>
+            <div class="inc-title">CVE-2026-1194 openssl bump 3.2.4</div>
+            <div class="inc-sub"><span>auth-gateway</span><span>PR #388</span></div>
+          </div>
+          <div class="inc">
+            <div class="inc-top"><span class="inc-id">#1040</span><span class="inc-st">ESCALADO</span></div>
+            <div class="inc-title">migração altera índice unique</div>
+            <div class="inc-sub"><span>core-ledger</span><span>política db</span></div>
+          </div>
+          <div class="inc">
+            <div class="inc-top"><span class="inc-id">#1039</span><span class="inc-st hi">MERGED</span></div>
+            <div class="inc-title">remover unwrap() em webhook</div>
+            <div class="inc-sub"><span>payments-api</span><span>PR #387</span></div>
+          </div>
+        </div>
+
+        <div class="sec-head" style="border-top:1px solid var(--line);"><b>REPOSITÓRIOS</b><span>ETag</span></div>
+        <div>
+          <div class="repo-row"><span>payments-api</span><span>304 · 14s</span></div>
+          <div class="repo-row"><span>auth-gateway</span><span>304 · 28s</span></div>
+          <div class="repo-row"><span>core-ledger</span><span>200 · 60s</span></div>
+        </div>
+      </aside>
+
+      <!-- Center -->
+      <section class="col">
+        <div class="checkpoint" id="autoCp">
+          <div>
+            <div class="cp-k">CHECKPOINT PRÉ-MERGE · PR #389</div>
+            <div class="cp-d" id="cpMsg">Diagnóstico, patch e 142 testes passaram. Aguardando decisão via oneshot channel.</div>
+          </div>
+          <div class="cp-btns">
+            <button class="btn primary" id="btnApprove">[A] APROVAR E MERGE</button>
+            <button class="btn" id="btnReject">[X] REJEITAR</button>
+            <button class="btn" id="btnManualTake">[M] MANUAL</button>
+          </div>
+        </div>
+
+        <div class="checkpoint manual hidden" id="manualCp">
+          <div>
+            <div class="cp-k">MODO MANUAL · DAEMON PAUSADO</div>
+            <div class="cp-d">Controle direto sobre o worktree .rg/wt-1042 e execução local.</div>
+          </div>
+          <div class="cp-btns">
+            <button class="btn">[T] TESTAR</button>
+            <button class="btn">[D] CONSULTAR BYOS</button>
+            <button class="btn primary">[A] MERGE</button>
+          </div>
+        </div>
+
+        <div class="scroll diff">
+          <div class="diff-path">
+            <span>src/http/retry.rs · fix/inc-1042-backoff</span>
+            <span>+5 / -2 · risco baixo</span>
+          </div>
+          <div class="dl hunk"><span class="ln">@@</span><span>-41,9 +41,12 pub fn compute_backoff(attempt: u32, base_ms: u64) -&gt; Duration</span></div>
+          <div class="dl ctx"><span class="ln">41</span><span>    let cap_ms = 60_000_u64;</span></div>
+          <div class="dl del"><span class="ln">42</span><span>-   let mult = 2_u64.pow(attempt);</span></div>
+          <div class="dl del"><span class="ln">43</span><span>-   Duration::from_millis((base_ms * mult).min(cap_ms))</span></div>
+          <div class="dl add"><span class="ln">42</span><span>+   let mult = 2_u64.checked_pow(attempt).unwrap_or(u64::MAX);</span></div>
+          <div class="dl add"><span class="ln">43</span><span>+   let delay_ms = base_ms.saturating_mul(mult).min(cap_ms);</span></div>
+          <div class="dl add"><span class="ln">44</span><span>+   Duration::from_millis(delay_ms)</span></div>
+          <div class="dl ctx"><span class="ln">45</span><span>}</span></div>
+          <div class="dl hunk"><span class="ln">@@</span><span>tests/retry_test.rs</span></div>
+          <div class="dl add"><span class="ln">88</span><span>+ #[test]</span></div>
+          <div class="dl add"><span class="ln">89</span><span>+ fn backoff_saturates_on_large_attempt() {</span></div>
+          <div class="dl add"><span class="ln">90</span><span>+     assert_eq!(compute_backoff(99, 250), Duration::from_millis(60_000));</span></div>
+          <div class="dl add"><span class="ln">91</span><span>+ }</span></div>
+        </div>
+
+        <div class="sandbox">
+          <div class="sec-head">
+            <b id="sbTitle">SANDBOX · DOCKER 11.4s</b>
+            <span>exit 0</span>
+          </div>
+          <div class="logs" id="sbLogs">
+            <div><span class="ts">01:38:35</span><span class="hi">PASS</span>  cargo clippy -- -D warnings (0 warnings)</div>
+            <div><span class="ts">01:38:38</span><span class="hi">PASS</span>  cargo test --workspace (142 passed; 0 failed)</div>
+            <div><span class="ts">01:38:39</span><span class="acc">WAIT</span>  oneshot channel :: WAITING_REVIEW (PR #389)</div>
+          </div>
+          <div class="logs hidden" id="ptyLogs">
+            <div><span class="hi">~/wt-1042 $</span> cargo test retry_backoff</div>
+            <div>running 1 test ... backoff_saturates_on_large_attempt ... <span class="hi">ok</span></div>
+            <div><span class="hi">~/wt-1042 $</span> <span class="acc">_</span></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right -->
+      <aside class="col">
+        <div class="sec-head"><b>TELEMETRIA</b><span>local</span></div>
+        <div class="kpis">
+          <div class="kpi"><div class="k">ETAG 304</div><div class="v">91.4%</div></div>
+          <div class="kpi"><div class="k">TEMPO PR</div><div class="v">2m18s</div></div>
+          <div class="kpi"><div class="k">RAM</div><div class="v">64 MB</div></div>
+          <div class="kpi"><div class="k">SANDBOX</div><div class="v">1 / 3</div></div>
+        </div>
+
+        <div class="sec-head"><b>ASSINATURAS BYOS</b><span>sem api key</span></div>
+        <div class="scroll">
+          <div class="acct">
+            <div class="acct-top"><b>claude (work)</b><span>38%</span></div>
+            <div class="acct-sub">~/.claude · lock serial</div>
+            <div class="bar"><i style="width:38%"></i></div>
+          </div>
+          <div class="acct">
+            <div class="acct-top"><b>codex (team)</b><span style="color:var(--accent)">61%</span></div>
+            <div class="acct-sub">~/.codex · OAuth ok</div>
+            <div class="bar"><i class="acc" style="width:61%"></i></div>
+          </div>
+          <div class="acct">
+            <div class="acct-top"><b>gemini-cli</b><span>19%</span></div>
+            <div class="acct-sub">sessão local · standby</div>
+            <div class="bar"><i style="width:19%"></i></div>
+          </div>
+          <div class="acct">
+            <div class="acct-top"><b>ollama (fallback)</b><span style="color:var(--gray-2)">READY</span></div>
+            <div class="acct-sub">qwen2.5-coder:14b</div>
+          </div>
+        </div>
+
+        <div class="spark">
+          <div class="spark-h"><span>CPU SANDBOX</span><span style="color:var(--white)">42%</span></div>
+          <svg viewBox="0 0 240 36" width="100%" height="36" aria-label="CPU Sparkline">
+            <polyline fill="none" stroke="#f2f2f2" stroke-width="1.2"
+              points="0,30 16,27 32,29 48,22 64,24 80,15 96,19 112,11 128,17 144,10 160,15 176,20 192,18 208,15 224,17 240,14"/>
+          </svg>
+        </div>
+      </aside>
+    </main>
+
+    <footer class="footer">
+      <div class="keys">
+        <span><b>[A]</b> aprovar</span>
+        <span><b>[X]</b> rejeitar</span>
+        <span><b>[M]</b> modo manual</span>
+        <span><b>[SPACE]</b> pausar</span>
+        <span><b>[TAB]</b> foco</span>
+      </div>
+      <span>100% RUST · LOCAL-FIRST · 3 CORES</span>
+    </footer>
+  </div>
+
+  <script>
+    const btnAuto = document.getElementById('btnAuto');
+    const btnManual = document.getElementById('btnManual');
+    const autoCp = document.getElementById('autoCp');
+    const manualCp = document.getElementById('manualCp');
+    const sbLogs = document.getElementById('sbLogs');
+    const ptyLogs = document.getElementById('ptyLogs');
+    const sbTitle = document.getElementById('sbTitle');
+    const pipeTitle = document.getElementById('pipeTitle');
+
+    function setMode(m) {
+      const auto = m === 'auto';
+      btnAuto.classList.toggle('active', auto);
+      btnManual.classList.toggle('active', !auto);
+      btnAuto.innerHTML = auto ? '<span class="sq"></span>AUTÔNOMO' : 'AUTÔNOMO';
+      btnManual.innerHTML = auto ? 'MANUAL' : '<span class="sq"></span>MANUAL';
+      autoCp.classList.toggle('hidden', !auto);
+      manualCp.classList.toggle('hidden', auto);
+      sbLogs.classList.toggle('hidden', !auto);
+      ptyLogs.classList.toggle('hidden', auto);
+      sbTitle.textContent = auto ? 'SANDBOX · DOCKER 11.4s' : 'CONSOLE PTY · .rg/wt-1042';
+      pipeTitle.textContent = auto ? 'CICLO AUTÔNOMO — TEMPO REAL' : 'CICLO MANUAL — CONTROLE DIRETO';
+    }
+    btnAuto.onclick = () => setMode('auto');
+    btnManual.onclick = () => setMode('manual');
+    document.getElementById('btnManualTake').onclick = () => setMode('manual');
+    document.getElementById('btnApprove').onclick = () => {
+      document.getElementById('cpMsg').textContent = 'Aprovado via oneshot → merge do PR #389 concluído.';
+      document.getElementById('incSt').textContent = 'MERGED';
+      document.getElementById('incSt').className = 'inc-st hi';
+      document.getElementById('stReview').classList.remove('curr');
+      document.getElementById('stReviewSub').textContent = 'OK';
+      const sm = document.getElementById('stMerge');
+      sm.classList.remove('muted');
+      sm.classList.add('curr');
+      sm.querySelector('.s-v').textContent = '15';
+      sm.querySelector('.s-sub').textContent = 'CONCLUÍDO';
+    };
+    document.getElementById('btnReject').onclick = () => {
+      document.getElementById('cpMsg').textContent = 'Patch rejeitado. Worktree descartado.';
+      document.getElementById('incSt').textContent = 'REJEITADO';
+      document.getElementById('incSt').className = 'inc-st';
+    };
+    window.addEventListener('keydown', e => {
+      if (e.key === 'm' || e.key === 'M') setMode(autoCp.classList.contains('hidden') ? 'auto' : 'manual');
+    });
+  </script>
+</body>
+</html>

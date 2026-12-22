@@ -1,0 +1,14 @@
+[package]
+name = "guardian-poller"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+guardian-core = { path = "../guardian-core" }
+reqwest.workspace = true
+serde.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true

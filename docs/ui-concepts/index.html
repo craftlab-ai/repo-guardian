@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RepoGuardian — Comparador de Interfaces (3 Opções)</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; font: 12px/1.4 system-ui, sans-serif; background: #09090b; color: #e4e4e7; }
+    .wrap { display: grid; grid-template-rows: 42px 1fr; height: 100vh; }
+    .bar {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 0 14px; background: #111113; border-bottom: 1px solid #27272a;
+    }
+    .title { font-weight: 600; font-size: 12.5px; color: #f4f4f5; }
+    .tabs { display: flex; gap: 6px; }
+    button {
+      background: #18181b; color: #a1a1aa; border: 1px solid #27272a;
+      padding: 5px 11px; font: 500 12px system-ui, sans-serif; cursor: pointer;
+    }
+    button:hover { color: #f4f4f5; border-color: #3f3f46; }
+    button.active { background: #f4f4f5; color: #09090b; border-color: #f4f4f5; }
+    .hint { color: #71717a; font-family: ui-monospace, monospace; font-size: 11px; }
+    iframe { width: 100%; height: 100%; border: 0; background: #0c0d0e; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="bar">
+      <div class="title">RepoGuardian — Escolha sua interface (100% Rust)</div>
+      <div class="tabs">
+        <button data-src="01-terminal-moderno.html" data-k="1">01 · Terminal</button>
+        <button data-src="02-minimalismo-funcional.html" data-k="2">02 · Minimalista</button>
+        <button data-src="03-painel-operacional.html" data-k="3">03 · Operacional</button>
+        <button data-src="04-terminal-moderno-hibrido.html" data-k="4">04 · Híbrido</button>
+        <button data-src="05-repoguardian-refinado.html" data-k="5">05 · Refinado</button>
+        <button class="active" data-src="06-terminal-preto-3cores.html" data-k="6">06 · Preto 3 Cores (Novo)</button>
+      </div>
+      <div class="hint">teclas 1 – 6</div>
+    </div>
+    <iframe id="view" src="06-terminal-preto-3cores.html" title="Preview da Interface"></iframe>
+  </div>
+  <script>
+    const buttons = document.querySelectorAll('button[data-src]');
+    const view = document.getElementById('view');
+    function select(btn) {
+      buttons.forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      view.src = btn.dataset.src;
+    }
+    buttons.forEach(b => b.addEventListener('click', () => select(b)));
+    window.addEventListener('keydown', e => {
+      const target = document.querySelector(`button[data-k="${e.key}"]`);
+      if (target) select(target);
+    });
+  </script>
+</body>
+</html>
